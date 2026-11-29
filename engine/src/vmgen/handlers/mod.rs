@@ -144,7 +144,7 @@ pub fn gen(name: &str, fmt: u8, v15: bool, p: &mut StrPool, mk: (u16, u16), luau
 			}
 		}
 		"MkStr" => mkstr::code(fmt, mk),
-		"Canary" => canary::code(fmt),
+		"Canary" => canary::code(fmt, p),
 		"Nop" => nop::code(fmt),
 		// invariant: the opcode name table is static; names come from isa.rs OP_NAMES, not from input
 		_ => panic!("unknown opcode name {name}"),

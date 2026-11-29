@@ -201,18 +201,20 @@ fn is_ident_char(c: char) -> bool {
 
 fn seal_probe(src: &str) -> String {
 	// 1. String literals -> C(<byte codes>); decode Lua escapes.
+	// Both double- and single-quoted literals are sealed.
 	let chars: Vec<char> = src.chars().collect();
 	let mut out = String::new();
 	let mut i = 0;
 	while i < chars.len() {
-		if chars[i] != '"' {
+		if chars[i] != '"' && chars[i] != '\'' {
 			out.push(chars[i]);
 			i += 1;
 			continue;
 		}
+		let quote = chars[i];
 		i += 1;
 		let mut bytes: Vec<u8> = Vec::new();
-		while i < chars.len() && chars[i] != '"' {
+		while i < chars.len() && chars[i] != quote {
 			if chars[i] == '\\' && i + 1 < chars.len() {
 				let n = chars[i + 1];
 				if n.is_ascii_digit() {
@@ -244,18 +246,21 @@ fn seal_probe(src: &str) -> String {
 		out.push_str(&format!("C({})", codes.join(",")));
 	}
 
-	// 2. Metamethod constructor keys: __index= -> [C(<codes>)]=
-	for name in [
+	// 2. Token scan: metamethod constructor keys -> [C(<codes>)] and
+	// dot access lib.member -> lib[C(<codes>)].
+	//
+	// A metamethod name is rewritten only in constructor-key position:
+	// the previous significant char is not '.' (so `mt.__index = f`
+	// field assignment is left alone) and, after arbitrary whitespace,
+	// a lone '=' follows (so `x == __index` or a bare value reference
+	// is left alone). Whitespace-insensitive matching replaces the old
+	// literal `__index=` / `__index =` string replaces, which missed
+	// multi-space and newline layouts.
+	const METAMETHODS: [&str; 19] = [
 		"__index", "__newindex", "__add", "__sub", "__mul", "__div", "__mod",
 		"__pow", "__unm", "__len", "__concat", "__lt", "__le", "__eq",
 		"__call", "__tostring", "__metatable", "__iter", "__mode",
-	] {
-		out = out.replace(&format!("{name}="), &format!("[{}]=", codes_expr(name)));
-		out = out.replace(&format!("{name} ="), &format!("[{}] =", codes_expr(name)));
-	}
-
-	// 3. Dot access lib.member -> lib[C(<codes>)] (token scan; numbers are
-	// safe because the left side must be an identifier).
+	];
 	let chars: Vec<char> = out.chars().collect();
 	let mut out2 = String::new();
 	let mut i = 0;
@@ -266,6 +271,24 @@ fn seal_probe(src: &str) -> String {
 				j += 1;
 			}
 			let word: String = chars[i..j].iter().collect();
+			if METAMETHODS.contains(&word.as_str()) {
+				let prev = out2.chars().rev().find(|c| !c.is_whitespace());
+				let mut k = j;
+				while k < chars.len() && chars[k].is_whitespace() {
+					k += 1;
+				}
+				if prev != Some('.')
+					&& k < chars.len()
+					&& chars[k] == '='
+					&& (k + 1 >= chars.len() || chars[k + 1] != '=')
+				{
+					out2.push('[');
+					out2.push_str(&codes_expr(&word));
+					out2.push(']');
+					i = j;
+					continue;
+				}
+			}
 			// Only known library tables get sealed members: user fields
 			// (x.v, t1.zz) must stay dot access so sanitize_frag renames
 			// them consistently with table-constructor keys ({v=13}).
@@ -414,6 +437,30 @@ mod tests {
 		}
 		let mut rng2 = Rng::new(20261011);
 		assert_eq!(src, build(&mut rng2));
+	}
+
+	#[test]
+	fn seal_probe_handles_single_quotes_and_spaced_metamethod_keys() {
+		let sealed = seal_probe(
+			"local a = 'abc'\nlocal mt = {\n\t__index\n\t\t= f,\n\t__add = g,\n}\nx.v = 1\nlocal w = t1.zz\nlocal u = mt.__index\n",
+		);
+		assert!(!sealed.contains("'abc'"), "single-quoted literal survived: {sealed}");
+		assert!(sealed.contains("C(97,98,99)"), "single-quoted literal not sealed: {sealed}");
+		assert!(
+			sealed.contains("[C(95,95,105,110,100,101,120)]"),
+			"spaced __index constructor key not sealed: {sealed}"
+		);
+		assert_eq!(
+			sealed.matches("__index").count(),
+			1,
+			"only the field-position mt.__index may survive: {sealed}"
+		);
+		assert!(!sealed.contains("__add"), "readable __add survived: {sealed}");
+		// User fields must stay dot access for sanitize_frag renaming,
+		// including a metamethod name used as a field (mt.__index).
+		assert!(sealed.contains("x.v = 1"), "user field rewritten: {sealed}");
+		assert!(sealed.contains("t1.zz"), "user field rewritten: {sealed}");
+		assert!(sealed.contains("mt.__index"), "field-position metamethod rewritten: {sealed}");
 	}
 
 	#[test]

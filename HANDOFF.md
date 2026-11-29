@@ -1712,3 +1712,89 @@ release 二进制 SHA-256 `213c50c5…62ef`（完整值见 §21.5，
 H1–H6 成本归因、Family A/B 的全部性能预测、B 的 yield
 续延重入可行性、A 的预解码内存上界——均为未验证假设，
 验证路径见 prototype-plan §3–§4。已实现原型：无。
+
+## 23. 源码级安全修复五项（2026-11-29，依 `Obsucvim Agent Fix Spec.md`）
+
+基线 HEAD `99799f6`；本节与代码改动随同提交。全部为本轮实跑
+记录；远端 CI 无（仓库无 workflows），不声称 CI 通过。
+
+### 23.1 修复内容（按规范 Task 1–5）
+
+- **Task 1**（`anti/mod.rs`）：`stage_debug` 新增原生锚点
+  `anchorFn = ("A")["char"]`；`not anyC` 时仅当锚点确为
+  `[C]` 才判全量 Hook 并 `failed = true`，宿主本身不报告
+  `[C]` 时保留兼容放行。`STAGE_MANIFEST` 与
+  `guard_matrix_test.py` 同步新增负例
+  `all_core_primitives_lua_hooked`。
+- **Task 2**（`guard.rs`）：preamble 在类型检查后新增行为
+  不变量——`type` 五类基本分类、`pcall` 必须真捕获错误
+  （无参 `type()` 必错）且能透传成功返回值，不满足即
+  `abort()`；`seal_guard_text` 清单补 `"nil"`（`"string"` /
+  `"table"` / `"number"` / `"boolean"` 经核已在清单内，
+  未重复添加）。
+- **Task 3**（`handlers/canary.rs`、`handlers/mod.rs`）：
+  `canary::code(fmt, p)` 经 `StrPool::lit` 取类型名，四项
+  检查改为数值/长度断言（`BYTE(CHAR(65)) == 65` 等）；
+  `cid == 2` 保留每次实时读全局 `string` 的设计。
+- **Task 4**（`vmgen/envcheck.rs`）：`seal_probe` 字符串扫描
+  覆盖单引号与双引号；删除基于 `str::replace` 的元方法硬
+  替换，改为词法扫描内的构造器键改写（前方非 `.`、跳过
+  任意空白后恰为单 `=` 才改写，字段位 `mt.__index` 与
+  `x.v`/`t1.zz` 不误改）。新增单测
+  `seal_probe_handles_single_quotes_and_spaced_metamethod_keys`。
+- **Task 5**（`body.rs`、`antidbg.rs`）：产物尾部由裸全局
+  `loadstring(dec_call)()` 改为本地解析
+  `_bc = ("")["char"]`、`_be = (getfenv and getfenv(1)) or _G`、
+  `_bl = _be[_bc(108,...)]`（名字经 `gen_name` 随机生成）；
+  `antidbg::find_container` 双形态匹配（旧全局形态 + 经初始
+  化形状识别的本地 SymId），新增联合单测
+  `body_container_is_found_and_wrapped_after_body_change`。
+
+### 23.2 与规范文本的两处偏离（均经实证，语义等价）
+
+- Task 1/2 的字符串样本：规范作 `("")`，但空字面量会使
+  `hboot_guard_source` 的 `!src.contains('"')` 断言实测
+  失败，改用 `("A")`（`"A"` 已在 seal 清单内，密封后零
+  引号；锚点仍为字符串元表的 `char`，`type` 样本仍为
+  string 类）。
+- Task 5 的零明文构造：规范建议 `Expr::Str{is_binary:true}`
+  输出 `\99\104...` 转义，经实证不成立——
+  `print_string_bytes` 对 <0x80 可打印字节无视 `is_binary`
+  直接输出明文（printer.rs:554）。实际采用与 antidbg
+  canary、guard prelude 既有同式的 `("")["char"]` 索引形，
+  loader 名全程字节码拼装，产物无裸 `loadstring` 标识符
+  （high/vm/max 及 `--no-antidbg` 四配置实测
+  `loadstring(` 命中 0、输出正确）。
+
+### 23.3 门禁实测（本轮，release 二进制 SHA-256 `6ab0e84e…`，完整值见提交时产物）
+
+- `cargo test --release`：172 passed + 4 passed / 0 failed；
+  release 与 audit-hooks 构建均成功（audit 二进制另置
+  `target/audit/`）。
+- `run_tests.sh` 192/0；`guard_matrix_test.py` 81/0（新
+  负例稳定 GuardRejected；`debug_nil_allowed` /
+  `debug_info_nil_allowed` / `getfenv_nil_allowed` 正例
+  均 PASS）；`vm_tamper_matrix_test.py` 60/0；
+  `plaintext_surface_test.py` 88/88；`defense_audit.sh`
+  20/0 ALL DEFENSES ACTIVE；`multiseed.sh` FAIL=0；
+  `capability_manifest_test.py` 13/13；
+  `print_size_gate.sh` PASS（六种子最大 130,303B，guard
+  新增校验带来小幅增长，仍 ≤200,000B）。
+- `string_cache_dump_test.py` 首跑失败系沙箱重置后
+  `target/audit` 二进制缺失（环境问题），按测试提示补建后
+  7/7 通过，与本轮改动无关。
+- 自我审查（规范 §4）：`string.dump` 零命中；canary.rs
+  仅剩 Task 3 规定的 `p.lit("table")` / `p.lit("function")`
+  两行池输入（产物层 grep 实证零明文，与审查项 2 的字面
+  期望有张力，以产物实证为准并在此明示）；antidbg 联动
+  经联合单测 + high 产物（包装层注入、体积与行为正常）
+  确认；diff 范围仅计划内文件 + 重生示例，无调试输出、
+  无 rng 顺序掩盖（同 seed 产物逐字节确定）。
+
+### 23.4 示例刷新
+
+`gen_examples.sh` 重生 38 个 v15 示例；`example.txt` 按
+既定配方重生：128,410 B，SHA-256
+`2b269170222484a0356a6046099b99814f45a4fd49a4e5af16b485acd199fd70`
+（同 seed 双构建逐字节一致，stock Luau 输出 `777`，
+luau-compile 通过）。

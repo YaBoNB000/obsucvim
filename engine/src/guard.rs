@@ -25,6 +25,17 @@ const GUARD_PREAMBLE: &str = r###"local _guard = (function()
 	if _raw_type(_raw_type) ~= "function" or _raw_type(_raw_pcall) ~= "function" then
 		abort()
 	end
+	if _raw_type(nil) ~= "nil" or _raw_type(0) ~= "number" or _raw_type("A") ~= "string" or _raw_type(true) ~= "boolean" or _raw_type({}) ~= "table" then
+		abort()
+	end
+	local _ok_err = _raw_pcall(_raw_type)
+	if _ok_err then
+		abort()
+	end
+	local _ok_ok, _ok_v = _raw_pcall(_raw_type, 0)
+	if not _ok_ok or _ok_v ~= "number" then
+		abort()
+	end
 
 	-- Bootstrap env (plaintext-surface repair): `getfenv`/`_G`/`type`/
 	-- `pcall` are the guard's documented bootstrap anchors. Every other
@@ -181,7 +192,7 @@ fn seal_guard_text(src: &str, chars: &dyn Fn(&str) -> String) -> String {
 		"getmetatable", "setmetatable", "tostring", "tonumber", "select", "string",
 		"gmatch", "unpack", "next", "table", "print", "warn", "newproxy", "debug",
 		"info", "os", "clock", "getfenv", "_G", "function", "number",
-		"boolean", "l", "s", "#", "[C]", ":(%d+):", "loadstring", "load",
+		"boolean", "nil", "l", "s", "#", "[C]", ":(%d+):", "loadstring", "load",
 		"tddxhpfcpi", "lsphhfstdm", "vymgglkhqr",
 		// Phase 18 P1-3 string-cache canary stage literals.
 		"char", "byte", "A", "Z", "abc",

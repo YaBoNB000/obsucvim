@@ -136,6 +136,7 @@ pub const STAGE_MANIFEST: [GuardStageMeta; 6] = [
 			"debug_non_table_tamper",
 			"debug_info_nonfn_tamper",
 			"debug_info_spoof_c",
+			"all_core_primitives_lua_hooked",
 			"pcall_lua_hook_detected",
 			"shadow_rawget_hook_with_xpcall_nil",
 			"loadstring_nonfn_tamper",
@@ -363,6 +364,7 @@ pub const ANTI_DEBUG: &str = r###"	local function stage_debug()
 			return
 		end
 
+		local anchorFn = ("A")["char"]
 		local _cf = { type, pcall, error, rawget, rawset, getmetatable, setmetatable }
 		local anyC = false
 		local allC = true
@@ -374,6 +376,9 @@ pub const ANTI_DEBUG: &str = r###"	local function stage_debug()
 			end
 		end
 		if not anyC then
+			if type(anchorFn) == "function" and sourceOf(anchorFn) == "[C]" then
+				failed = true
+			end
 			return
 		end
 		if not allC then

@@ -512,6 +512,15 @@ backing._G = ENV"""
                 EXPECTED,
             ),
             (
+                "all_core_primitives_lua_hooked",
+                "guard",
+                "GuardRejected",
+                "OK",
+                False,
+                "local _t, _p, _e, _rg, _rs, _gm, _sm = REAL_G.type, REAL_G.pcall, REAL_G.error, REAL_G.rawget, REAL_G.rawset, REAL_G.getmetatable, REAL_G.setmetatable\nENV.type = function(v) return _t(v) end\nENV.pcall = function(f, ...) return _p(f, ...) end\nENV.error = function(m) return _e(m) end\nENV.rawget = function(t, k) return _rg(t, k) end\nENV.rawset = function(t, k, v) return _rs(t, k, v) end\nENV.getmetatable = function(t) return _gm(t) end\nENV.setmetatable = function(t, m) return _sm(t, m) end",
+                EXPECTED,
+            ),
+            (
                 "pcall_lua_hook_detected",
                 "guard",
                 "GuardRejected",

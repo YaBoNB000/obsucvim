@@ -83,7 +83,35 @@ fn trap() -> Stmt {
 	}
 }
 
+/// Find the local that `body::apply_body` initialized as the dynamic
+/// loader: `env[<charfn>(108, 111, 97, 100, 115, 116, 114, 105, 110,
+/// 103)]` (the loader name spelled as ASCII codes). Returns its SymId
+/// so `find_container` can recognize the locally-resolved call form.
+fn loadstring_sym(stmts: &[Stmt]) -> Option<SymId> {
+	const LS_CODES: [f64; 10] = [108.0, 111.0, 97.0, 100.0, 115.0, 116.0, 114.0, 105.0, 110.0, 103.0];
+	for s in stmts {
+		if let Stmt::Local { syms, values, .. } = s {
+			for (sy, v) in syms.iter().zip(values.iter()) {
+				if let Some(Expr::Index { idx, .. }) = v {
+					if let Expr::Call { args, .. } = idx.as_ref() {
+						if args.len() == LS_CODES.len()
+							&& args
+								.iter()
+								.zip(LS_CODES.iter())
+								.all(|(a, c)| matches!(a, Expr::Num { value, .. } if value == c))
+						{
+							return Some(*sy);
+						}
+					}
+				}
+			}
+		}
+	}
+	None
+}
+
 fn find_container(stmts: &[Stmt]) -> Option<(Vec<Expr>, Expr)> {
+	let bls_sym = loadstring_sym(stmts);
 	match stmts.last() {
 		Some(Stmt::ExprStmt(Expr::Call {
 			func,
@@ -93,10 +121,12 @@ fn find_container(stmts: &[Stmt]) -> Option<(Vec<Expr>, Expr)> {
 			Expr::Call { func: ls, args: dec_args } if dec_args.len() == 1 => {
 				let dec = &dec_args[0];
 				if let Expr::Ident { name, sym } = ls.as_ref() {
-					if name == "loadstring" && sym.is_none() {
-					if let Expr::Call { args: chunks, .. } = dec {
-						return Some((chunks.clone(), dec.clone()));
-					}
+					let is_loader = (name == "loadstring" && sym.is_none())
+						|| (bls_sym.is_some() && *sym == bls_sym);
+					if is_loader {
+						if let Expr::Call { args: chunks, .. } = dec {
+							return Some((chunks.clone(), dec.clone()));
+						}
 					}
 				}
 				None
@@ -472,4 +502,34 @@ pub fn apply_antidbg(
 		}
 	}
 	block.stmts = new_stmts;
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Joint body+antidbg regression: after `apply_body` switched the
+	/// artifact tail from a bare global loader call to a locally
+	/// resolved loader (`_bl(dec_call)()`), `find_container` must
+	/// still locate the container so the antidbg wrapper is actually
+	/// injected instead of silently skipped.
+	#[test]
+	fn body_container_is_found_and_wrapped_after_body_change() {
+		let mut block = crate::parser::parse("print(\"hi\")\n", true).expect("test chunk parses");
+		let mut table = crate::symtab::resolve(&mut block);
+		let mut rng = Rng::new(42);
+		let mut reserved: HashSet<String> = HashSet::new();
+		crate::body::apply_body(&mut block, &mut table, &mut rng, &mut reserved, true);
+		assert!(
+			find_container(&block.stmts).is_some(),
+			"antidbg must locate the body container (locally resolved loader)"
+		);
+		apply_antidbg(&mut block, &mut table, &mut rng, &mut reserved);
+		let printed = crate::printer::print_chunk_luau(&table, &block);
+		assert!(
+			!printed.contains("loadstring"),
+			"plaintext loader name leaked into wrapped output: {printed}"
+		);
+		assert!(crate::parser::parse(&printed, true).is_ok(), "wrapped output must parse");
+	}
 }
