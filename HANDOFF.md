@@ -1648,3 +1648,67 @@ vararg 语义等价论证，以及跨种子差分验证方案。
   capability 3c 注释，均按 `..` 运算符描述（3c 注释已补术语
   澄清一句）。
 - 本条仅修改测试与文档，引擎源码未动；远端 CI 未执行。
+
+## 22. Stage 3 设计阶段（2026-11-29，依 `obsucvim_STAGE3_KERNEL_DESIGN_TASKS.md`）
+
+状态总标记：**设计完成、原型未验证**。本节与三份设计文档随
+同提交（见本节所在提交的 git 记录）。本阶段未实现任何
+Family A/B 代码，未替换默认内核。
+
+### 22.1 Source review（代码审查，非运行证据）
+
+审查对象：`engine/src/vmgen/isa.rs`（44 opcode/Instr/OpMeta
+角色）、`compiler.rs`（leaders 与 finish 序列化）、
+`template.rs`（trampoline/chunk 执行器/micro shard 路由/EP
+构建）、`dispatch_tree.rs`、`handlers/{mod,call,ret,loadstr,
+add}.rs`、`ccpd.rs`、`fuse.rs`、`proto_layout.rs`、
+`state_machine.rs`、`v15.rs`。结论写入
+`docs/stage3-kernel-design.md` §1：K0 为「trampoline + 4
+chunk 执行器轮转 + lane 编码逐步取指 + dispatch 树/micro
+第二层路由 + (E,a,b,c,d) handler + V[S[i]] 槽映射寄存器」
+的解释内核；H1–H6 成本假设为结构推断，未实测归因。
+
+### 22.2 设计结论（设计判断，非实测证明）
+
+- Family A（优化型解释内核）：预解码记录 + baked 热路径 +
+  物理槽折叠，保留 trampoline 与 K0 状态/调用模型。
+- Family B（块编译线程化内核）：基本块编译为闭包图、尾调用
+  控制转移、显式帧对象 F + 续延存帧；与 A 在执行单位、
+  dispatch、PC 表示、状态所有权上结构性不同（对照表与非
+  包装判据见 design §5）。
+- 决策（`docs/stage3-decision-record.md`）：进入有限原型实现
+  为 **GO（附 6 项条件）**；进入完整实现为 **NO-GO**；主线
+  选型暂不裁定，待原型报告增补。原型范围、正确性矩阵
+  （P0-A/P0-B/print(6) 为硬门禁）与 benchmark 方法见
+  `docs/stage3-prototype-plan.md`。
+
+### 22.3 Local execution evidence（本轮实跑，HEAD `0997195`）
+
+环境：Linux 6.1.158+ x86_64、rustc 1.88.0、Luau 0.735；
+release 二进制 SHA-256 `213c50c5…62ef`（完整值见 §21.5，
+本轮构建与之逐字节一致）。
+
+- `cargo build --release`（cwd `engine/`）：成功。
+- `python3 engine/tests/capability_manifest_test.py`：
+  13 PASS / 0 FAIL（P0-A/P0-B 回归在内）。
+- `bash engine/tests/print_size_gate.sh`：PASS，六种子
+  122,790–129,170B ≤ 200,000B（与 §21.5 同值，src=0997195）。
+- `BENCH_MODES="v15 v15_noguard" BENCH_ROUNDS=3 bash
+  engine/tests/bench_presets.sh`：全行 stdout 等价 PASS、
+  退出码 0；K0 系统级基线（3 轮中位数）：轻载减速
+  14.6×–24.7×，`functions` 188.2×、`stress_bigtable`
+  1957.4× 为异常热点。此系含全部混淆运行时的基线，非
+  dispatch 隔离测量，不得用作 A/B 收益证据。
+- `1289dc0..0997195` 仅改测试与文档、引擎源码未变，§21.6
+  在 `1289dc0` 的全量电池证据对当前引擎行为仍然成立；
+  本轮未重跑 run_tests/multiseed（已如实标注，不充数）。
+
+### 22.4 CI evidence
+
+无 CI 证据：仓库无 `.github/workflows`，未声称远端 CI 通过。
+
+### 22.5 未验证假设清单
+
+H1–H6 成本归因、Family A/B 的全部性能预测、B 的 yield
+续延重入可行性、A 的预解码内存上界——均为未验证假设，
+验证路径见 prototype-plan §3–§4。已实现原型：无。
