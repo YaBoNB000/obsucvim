@@ -1622,3 +1622,29 @@ P0-B 已关闭且有固定回归 ✓；200,000 B 六种子全过 ✓；全量回
 编号/操作数/标签/命名不构成第二内核）：两个 per-prototype 执行
 内核在执行/分发路径上的真实差异、序列化契约、闭包/调用/返回/
 vararg 语义等价论证，以及跨种子差分验证方案。
+
+### 21.8 补充（2026-11-29）：P0-A 门禁补强与 P0-B 术语勘误
+
+- 环境说明：本轮开始时本地 HEAD 曾被沙箱重置至分支点
+  `2a31e69`（`.tools/` 与构建产物随之缺失）；经与远端
+  `1289dc0` 逐文件比对（33 个文件内容零差异）后 `reset --hard`
+  恢复至 `1289dc0` 并重建工具链，本轮工作未丢失。
+- P0-A 回归补强：`p0a_fallback_seeds_34_38` 现对每个产物
+  （seed 34/38 × guard/noguard，共 4 个）先跑 `luau-compile`
+  （退出码须为 0），再比对 stdout，与
+  `p0b_strings_seed_1234_concat_xyz` 的检查口径一致。本轮实跑：
+  `capability_manifest_test.py` 13 PASS / 0 FAIL（p0a 项 detail：
+  "seeds 34/38 x guard/noguard: luau-compile ok, stdout matches
+  source"）。灵敏度不变：修复前产物本身可过 luau-compile
+  （见 §21.1），回退时仍由 stdout 比对捕获；本轮未重复回退
+  实验，灵敏度证据引用 §21.4，不另称新测。
+- P0-B 术语勘误：失败表达式为字符串连接运算符 `..` 的链式
+  表达 `"x" .. "y" .. "z"`（`strings.lua` 第 41 行
+  `local big = "x" .. "y" .. "z"`）；输出中的 `concat:` 只是
+  `print("concat:", big, #"x" .. "y")` 的首个字面量参数，与
+  `table.concat` 库函数无关。§19 历史记录中的「`table.concat`
+  输出 `xyA` 应为 `xyz`」为术语误标；按不篡改历史的原则 §19
+  原文保持不改，以本条勘误为准。本轮已核对 §21.1/§21.2 与
+  capability 3c 注释，均按 `..` 运算符描述（3c 注释已补术语
+  澄清一句）。
+- 本条仅修改测试与文档，引擎源码未动；远端 CI 未执行。

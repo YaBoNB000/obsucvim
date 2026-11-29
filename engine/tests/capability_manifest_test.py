@@ -353,7 +353,9 @@ def main() -> int:
         # sealed-string ciphertext collisions were pooled by ciphertext
         # alone, so the index-keyed runtime string cache served one
         # literal's plaintext at another literal's site. Keep both seeds
-        # pinned under the default V15 configuration, guard and no-guard.
+        # pinned under the default V15 configuration, guard and no-guard;
+        # every artifact must pass luau-compile and match the source
+        # stdout exactly.
         p0a_ok = True
         p0a_detail = ""
         for s in (34, 38):
@@ -363,6 +365,11 @@ def main() -> int:
                     [str(TOOL), "--preset", "v15", *extra, "--dialect", "luau", "--seed", str(s), str(fb_src), str(art)],
                     check=True,
                 )
+                lc = subprocess.run([str(LUAUC), str(art)], capture_output=True)
+                if lc.returncode != 0:
+                    p0a_ok = False
+                    p0a_detail = f"seed={s} mode={mode_name}: luau-compile failed"
+                    break
                 try:
                     got_out = run_luau(art, readonly=False).strip()
                 except RuntimeError as e:
@@ -373,7 +380,7 @@ def main() -> int:
                     break
             if not p0a_ok:
                 break
-        check("p0a_fallback_seeds_34_38", p0a_ok, p0a_detail or "seeds 34/38 x guard/noguard match source output")
+        check("p0a_fallback_seeds_34_38", p0a_ok, p0a_detail or "seeds 34/38 x guard/noguard: luau-compile ok, stdout matches source")
 
         # 3c. P0-B regression (original input, NOT a reconstruction):
         # tests/cases/strings.lua at seed 1234 used to materialize "xyA"
@@ -386,6 +393,11 @@ def main() -> int:
         # `concat:\txyz`. Pin the historical seed plus four control seeds:
         # every artifact must pass luau-compile, run with stdout identical
         # to the source, and the concat line must be exactly `xyz`.
+        # Terminology: the expression under test is the `..` concatenation
+        # operator chain (strings.lua: `local big = "x" .. "y" .. "z"`);
+        # the `concat:` prefix in the output is just the first literal
+        # argument of `print("concat:", big, ...)` — the `table.concat`
+        # library function is not involved (older notes mislabelled this).
         strings_src = ROOT / "tests/cases/strings.lua"
 
         def run_luau_bytes(path: Path) -> bytes:
