@@ -1503,3 +1503,122 @@ Stage 2（有界 trap）推进到全量门禁验收，并修复验收过程中�
   capability_manifest 11/11、prod_audit_gate PASS、
   defense_audit ALL DEFENSES ACTIVE、vm_semantics 与
   micro_fusion 通过。Stage 3/4 未开始。
+
+## 21. P0-A/P0-B 同源修复与 P1 体积门禁改版（2026-11-29，依 `obsucvim_NEXT_STAGE_TASKS.md`）
+
+本节为新增记录，不改动上文历史。区分口径：§21.1–§21.2 的「修复前」
+数值为本轮在基线 HEAD 上的实跑复现；§21.4–§21.6 为修复后本轮实跑；
+远端 CI 未执行（仓库无 `.github/workflows`），不声称 CI green。
+
+### 21.1 基线与修复前复现（本轮实跑）
+
+- 基线 HEAD `e0dfb13f32dfb783b06e3318dff596be9cf9a7b8`，工作区起始
+  干净；修复前 release 二进制 SHA-256
+  `ca2bd000…f6592b92ee1158a3673cf28644f`（中间省略，下同）；默认构建
+  `print(777)` 与已提交 `example.txt` 逐字节一致（128,483 B，
+  SHA-256 `18b7bb1d254b7ef1fb625817451909b9a537c4859454f107bac2a4dee4cc883a`）。
+- P0-A 在当前 HEAD、默认 V15 配置下确定性复现（产物均过
+  luau-compile）：seed 34 rc=0，但第 3 行输出
+  `VARG\t5,#,nil,30,nil,nil`（应为 `VARG\t5,V,nil,30,nil,nil`）；
+  seed 38 rc=1，报 `invalid argument #1 to 'select' (number expected,
+  got string)` 且无输出。`--no-ccpd --no-super-insn`、仅 CCPD、仅
+  super 三种对照配置同种子仍失败——与默认开关无关（§20.12 的既存
+  问题记录成立，本轮定案根因见 §21.2）。
+- P0-B 原始输入已找回（非重建样例）：`engine/tests/cases/strings.lua`
+  在 seed 1234、默认 V15 下，修复前实测输出 `concat:\txyA\t1y`
+  （应为 `concat:\txyz\t1y`），与 §19 的历史记录一致。
+
+### 21.2 根因（定案，P0-A 与 P0-B 同源）
+
+密封字符串常量链三点合谋：
+
+1. `strseal::seal_literals` 按明文去重、为不同明文随机分配
+   `(seed, step)`；`encode` 为逐字节掩码，1 字节等短字面量在异密钥
+   下密文极易碰撞。
+2. 编译器旧代码以 `kidx(Const::Str(cipher))` 仅按密文去重，碰撞的
+   两个不同明文被合并到同一常量池索引（取证：seed 71 主 chunk 中
+   键字面量 `"k"` 与实参字面量 `"V"` 发射为同一常量 `Str([163])`，
+   编码后同指池索引 11）。
+3. Phase 18 `loadstr_flags` 按索引统计引用数置 cached 位（碰撞双方
+   因此都带 cached），运行时字符串缓存 `E.sc` 仅按池索引键存取，
+   于是先执行的站点把其明文缓存给后一站点（seed 71 中 `"V"` 读到
+   `"k"`；strings.lua seed 1234 中 `"z"` 读到 `"A"`）。
+
+微分片/分发层已离线全量排除：密钥清单解密五个微载体、155 个
+`_xw*` 调用与 26 个分发站点的五分片三元组序列 0 不一致。
+
+### 21.3 修复（`engine/src/vmgen/compiler.rs`）
+
+- `Ctx` 新增 `sealed_map: HashMap<(Vec<u8>, u16, u16), u16>`（两处
+  构造点均初始化），新增 `kidx_sealed(cipher, seed, step)`，
+  `SealedStr` 发射改用之：密封常量池身份为（密文, seed, step）
+  三元组，保证「一个池索引 = 一个明文」；同一三元组仍复用同槽，
+  明文 `kidx` 路径不与密封槽合并。`loadstr_flags`、微分片与运行时
+  缓存均未改动。
+- 修复不影响无碰撞输入的产物：`example.txt` 既定配方
+  （`print(777)`/v15/seed 42）产物与已提交版本逐字节一致。
+
+### 21.4 回归固化（均验证过灵敏度）
+
+- 单元测试 `sealed_ciphertext_collisions_get_distinct_pool_slots`
+  （`mod p1_cache`）：确定性搜索真实 1 字节密文碰撞，断言异密钥
+  异槽、同三元组复用、池长恰为 2、明文路径不并入密封槽。
+- `capability_manifest_test.py` 新增两项：
+  `p0a_fallback_seeds_34_38`（P0_FALLBACK_WORKLOAD 于 seed 34/38 ×
+  guard/noguard、默认 V15 直接运行与源码 stdout 全等）与
+  `p0b_strings_seed_1234_concat_xyz`（strings.lua 于
+  1234/7/42/34/38，逐产物 luau-compile + 字节级 stdout 与源码全等
+  + concat 行严格等于 `concat:\txyz\t1y`）。
+- 灵敏度核验：临时回退 `kidx_sealed` 调用点重建后，capability
+  两项新检查均 FAIL（11 PASS / 2 FAIL，p0b detail 为
+  `concat=[b'concat:\\txyA\\t1y']`）；恢复修复后 13/13 PASS。
+
+### 21.5 P1 体积门禁（`engine/tests/print_size_gate.sh` 改版）
+
+- `MAX_BYTES` 250000 → **200000**（十进制字节，本阶段唯一硬性体积
+  要求）；保留最小输入 `print(6)`、期望 stdout `6`（新增显式
+  rc=0 检查）与六种子 `1,7,42,4242,31337,999999`；**删除**
+  `grep -q "obfuscated by Obsucvim"` 水印断言；luau/luau-compile
+  缺失改为硬 FAIL（exit 2），不再可能跳过报 PASS。
+- 本轮实跑（release 构建，二进制 SHA-256
+  `213c50c55ba5e808a4642b141d3e38db8cff5bd830d4407c6a49fe83593962ef`；
+  源码 HEAD `e0dfb13f32dfb783b06e3318dff596be9cf9a7b8` + 未提交修复，
+  脚本报告串为 `e0dfb13…+dirty`）：六种子全部 luau-compile 通过、
+  stock Luau stdout=`6`/rc=0。
+
+  | seed | 大小 (B) | SHA-256 |
+  |---|---|---|
+  | 1 | 122,790 | `c333d95e82c5c246c8965110a26f574f48acbc810e358f7d3e7d93893a0d6e7b` |
+  | 7 | 124,748 | `c9d312380da26654af6c114da4697e1336d2b4efa7e14a80d92a20aa6d550a68` |
+  | 42 | 128,641 | `f8709e2ee56fab950cd3c069107ebaff92c7aef0c840546a2d216a8da807df63` |
+  | 4242 | 126,986 | `1f3d3ede0c7269febdf6d48711a973366817a88fba4238d5d15fc21832f98a5e` |
+  | 31337 | 124,485 | `b2789f5932bbbdbed1954e5999b96df1dfa1be7109202968d4d32c8f72037e26` |
+  | 999999 | 129,170 | `8678f740c1d4a3ab1e3e05340838d7374527a44fb37fe9c3fb1943d7e1d2c45c` |
+
+  最大值 129,170 B ≤ 200,000 B（余量 70,830 B），门禁 PASS。
+
+### 21.6 全量电池（修复后本轮实跑，最终二进制）
+
+- `cargo test --release`：170 passed / 0 failed / 1 ignored（bin
+  target）+ 4 passed（第二 test target）。
+- `engine/tests/run_tests.sh`：192 PASS / 0 FAIL（ALL GREEN）。
+- `engine/tests/multiseed.sh`：FAIL=0（含 R064 canary 24 seeds）。
+- `engine/tests/capability_manifest_test.py`：13 PASS / 0 FAIL
+  （原 11 项 + §21.4 新增 2 项）；§3 六种子检查（guard/noguard ×
+  6 沙箱）保持不变且通过。
+- `engine/tests/print_size_gate.sh`：PASS（见 §21.5）。
+- 专项扫（非套件，本轮实跑）：默认配置下 P0_FALLBACK_WORKLOAD
+  seed 1..200、最小化样例 seed 1..120 零失败；fb/r3 在
+  34/38/71/74/76/42/1/7/1234/999999 抽查零失败。
+- 未执行：远端 CI（仓库无 `.github/workflows`）；其余专项门禁
+  （vm_tamper/ccpd_diff 等七门禁）本轮未重跑，不引用旧结果充数。
+
+### 21.7 Stage 3 入口评估
+
+任务书入口条件逐项核对：P0-A 已关闭且有固定回归（§21.4）✓；
+P0-B 已关闭且有固定回归 ✓；200,000 B 六种子全过 ✓；全量回归
+阻塞失败为零 ✓。**允许进入 Stage 3 设计；本轮未做 Stage 3 设计
+与实现**（按任务书边界）。下一阶段设计须先回答（仅改 opcode
+编号/操作数/标签/命名不构成第二内核）：两个 per-prototype 执行
+内核在执行/分发路径上的真实差异、序列化契约、闭包/调用/返回/
+vararg 语义等价论证，以及跨种子差分验证方案。

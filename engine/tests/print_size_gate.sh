@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Phase 17 §7 Sole Size Gate: `print(6)` default-v15 artifact <= 250,000 bytes.
+# Sole Size Gate (this stage): `print(6)` default-v15 artifact <= 200,000 bytes.
 #
-# Spec §0.1/§7: input is exactly `print(6)\n`; command is production release
-# binary with `--preset v15 --dialect luau --seed <seed>` (default Guard ON,
-# no --no-guard); seeds are exactly {1, 7, 42, 4242, 31337, 999999}; EVERY
-# seed's full output file must be <= 250000 bytes (max is the gate result).
-# Each output records size + SHA-256; the script also records the binary
-# SHA-256 and source commit SHA. Watermark presence, `luau-compile` parse,
-# and stock Luau execution (`6`, exit 0) are verified per seed.
+# Input is exactly `print(6)\n`; command is production release binary with
+# `--preset v15 --dialect luau --seed <seed>` (default Guard ON, no
+# --no-guard); seeds are exactly {1, 7, 42, 4242, 31337, 999999}; EVERY
+# seed's full output file must be <= 200000 bytes (decimal bytes; the max
+# across seeds is the gate result). Each output records size + SHA-256;
+# the script also records the binary SHA-256 and source commit SHA.
+# `luau-compile` parse and stock Luau execution (stdout `6`, exit 0) are
+# verified per seed. Missing tools (luau / luau-compile / cargo) are a
+# hard FAIL, never a skipped PASS.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,13 +19,21 @@ export PATH="$REPO_TOOLS:$HOME/.cargo/bin:$PATH"
 BIN="${OBSUCVIM_BIN:-$ROOT/target/release/obsucvim}"
 LUAU="${LUAU_BIN:-$(command -v luau || echo "$REPO_TOOLS/luau")}"
 LUAU_COMPILE="${LUAU_COMPILE_BIN:-$(command -v luau-compile || echo "$REPO_TOOLS/luau-compile")}"
-MAX_BYTES=250000
+MAX_BYTES=200000
 
 echo "print_size_gate: building release binary..."
 CARGO_NET_OFFLINE=true cargo build --release --manifest-path "$ROOT/Cargo.toml" --quiet
 
 if [ ! -x "$BIN" ]; then
 	echo "FAIL: missing release binary at $BIN" >&2
+	exit 2
+fi
+if [ ! -x "$LUAU" ]; then
+	echo "FAIL: missing luau interpreter at $LUAU" >&2
+	exit 2
+fi
+if [ ! -x "$LUAU_COMPILE" ]; then
+	echo "FAIL: missing luau-compile at $LUAU_COMPILE" >&2
 	exit 2
 fi
 
@@ -52,17 +62,14 @@ for seed in "${SEEDS[@]}"; do
 		echo "FAIL [print_size_gate]: seed=$seed size=${sz}B exceeds cap ${MAX_BYTES}B sha256=$sha" >&2
 		exit 1
 	fi
-	if ! grep -q "obfuscated by Obsucvim" "$out"; then
-		echo "FAIL [print_size_gate]: seed=$seed missing watermark" >&2
-		exit 1
-	fi
 	if ! "$LUAU_COMPILE" "$out" > /dev/null 2>&1; then
 		echo "FAIL [print_size_gate]: seed=$seed luau-compile parse failed" >&2
 		exit 1
 	fi
-	got="$(LUAU_READONLY_GLOBALS=1 "$LUAU" "$out")"
-	if [ "$got" != "6" ]; then
-		echo "FAIL [print_size_gate]: seed=$seed expected '6', got '$got'" >&2
+	rc=0
+	got="$(LUAU_READONLY_GLOBALS=1 "$LUAU" "$out")" || rc=$?
+	if [ "$rc" -ne 0 ] || [ "$got" != "6" ]; then
+		echo "FAIL [print_size_gate]: seed=$seed expected stdout '6' rc=0, got rc=$rc stdout='$got'" >&2
 		exit 1
 	fi
 	echo "  seed=$seed size=${sz}B sha256=$sha OK"

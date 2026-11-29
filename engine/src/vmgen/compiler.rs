@@ -77,6 +77,14 @@ struct Ctx<'a> {
 	vararg: bool,
 	consts: Vec<Const>,
 	const_map: HashMap<(u8, u64), u16>,
+	/// Sealed-string pool identity: (ciphertext, seed, step). Two distinct
+	/// plaintexts can encrypt to the same ciphertext under different keys
+	/// (short literals collide easily); pooling by ciphertext alone would
+	/// merge them into one slot, and the runtime string cache — keyed by
+	/// pool index — would then hand the first decoded plaintext to the
+	/// second literal's site. Keying the pool by the full triple keeps
+	/// "one pool index = one plaintext" true.
+	sealed_map: HashMap<(Vec<u8>, u16, u16), u16>,
 	code: Vec<Instr>,
 	labels: HashMap<u32, (Option<usize>, Vec<usize>)>,
 	loops: Vec<(Label, Label)>,
@@ -211,6 +219,7 @@ impl<'a> Ctx<'a> {
 			vararg: false,
 			consts: Vec::new(),
 			const_map: HashMap::new(),
+			sealed_map: HashMap::new(),
 			code: Vec::new(),
 			labels: HashMap::new(),
 			loops: Vec::new(),
@@ -244,6 +253,22 @@ impl<'a> Ctx<'a> {
 		let i = self.consts.len() as u16;
 		self.consts.push(c);
 		self.const_map.insert(k, i);
+		i
+	}
+
+	/// Pool slot for a sealed string constant. Identity is the full
+	/// (ciphertext, seed, step) triple: `encode` is a bijection for a fixed
+	/// key, so one slot always denotes one plaintext, while two different
+	/// plaintexts whose ciphertexts happen to collide under different keys
+	/// still get separate slots (see the `sealed_map` field note).
+	fn kidx_sealed(&mut self, cipher: Vec<u8>, seed: u16, step: u16) -> u16 {
+		let key = (cipher, seed, step);
+		if let Some(&i) = self.sealed_map.get(&key) {
+			return i;
+		}
+		let i = self.consts.len() as u16;
+		self.consts.push(Const::Str(key.0.clone()));
+		self.sealed_map.insert(key, i);
 		i
 	}
 
@@ -2577,7 +2602,11 @@ impl<'a> Ctx<'a> {
 				// Phase 18 P1-1: dedup the sealed constant so repeated
 				// references to the same plaintext share one pool slot (that is
 				// what makes the runtime cache and its reference count real).
-				let k = self.kidx(Const::Str(cipher));
+				// The dedup key is (ciphertext, seed, step), not the
+				// ciphertext alone: distinct plaintexts can collide on
+				// ciphertext under different keys, and merging those would
+				// corrupt the index-keyed runtime string cache.
+				let k = self.kidx_sealed(cipher, *seed, *step);
 				self.program.has_loadstr = true;
 				self.emit(Instr::abcd(Op::LoadStr, dst, k, *seed, *step));
 			}
@@ -3056,6 +3085,7 @@ let _ = has_vararg;
 			vararg,
 			consts: Vec::new(),
 			const_map: HashMap::new(),
+			sealed_map: HashMap::new(),
 			code: Vec::new(),
 			labels: HashMap::new(),
 			loops: Vec::new(),
@@ -3907,6 +3937,54 @@ mod p1_cache {
 			.filter(|ins| ins.op == Op::LoadStr && ins.b & 0x4000 != 0)
 			.count();
 		assert_eq!(cleared_flags, 3);
+	}
+
+	/// P0-A 回归：不同明文在不同 (seed, step) 下密文碰撞时，常量池必须按
+	/// (密文, seed, step) 三元组分配槽位。旧实现按密文经 `kidx` 去重，
+	/// 碰撞的两个字面量共享一个池索引；运行时字符串缓存只按索引键存，
+	/// 先执行的站点会把自己的明文缓存给后一个站点（seed 34/38 的
+	/// `select` 错位/报错即源于此）。
+	#[test]
+	fn sealed_ciphertext_collisions_get_distinct_pool_slots() {
+		// Deterministic search for a real collision: two distinct 1-byte
+		// plaintexts whose ciphertexts coincide under different keys.
+		let mut found: Option<((u8, u16, u16), (u8, u16, u16))> = None;
+		'outer: for seed_a in 0..512u16 {
+			let cipher_a = strseal::encode(b"A", seed_a, 7);
+			for seed_b in 0..512u16 {
+				if strseal::encode(b"B", seed_b, 13) == cipher_a {
+					found = Some(((b'A', seed_a, 7), (b'B', seed_b, 13)));
+					break 'outer;
+				}
+			}
+		}
+		let ((pa, sa, ta), (pb, sb, tb)) =
+			found.expect("a 1-byte ciphertext collision must exist in the search space");
+		let cipher = strseal::encode(&[pa], sa, ta);
+		assert_eq!(cipher, strseal::encode(&[pb], sb, tb));
+		assert_ne!((pa, sa, ta), (pb, sb, tb));
+
+		let mut block = parser::parse("local a = 1\n", true).expect("test chunk parses");
+		let table = crate::symtab::resolve(&mut block);
+		let clearable: HashSet<Vec<u8>> = HashSet::new();
+		let mut program = compile(&block, &table, &mut Rng::new(42), false, true, false, true, true, false);
+		let mut rng = Rng::new(42);
+		let mut ctx = Ctx::new_main(
+			&mut program, &mut rng, &table, false, true, false, &clearable, false, false,
+		);
+		let k_a = ctx.kidx_sealed(cipher.clone(), sa, ta);
+		let k_b = ctx.kidx_sealed(cipher.clone(), sb, tb);
+		assert_ne!(
+			k_a, k_b,
+			"colliding ciphertexts under different keys must not share a pool slot"
+		);
+		assert_eq!(ctx.kidx_sealed(cipher.clone(), sa, ta), k_a, "same triple reuses its slot");
+		assert_eq!(ctx.kidx_sealed(cipher.clone(), sb, tb), k_b, "same triple reuses its slot");
+		assert_eq!(ctx.consts.len(), 2, "the pool holds one entry per (cipher, key)");
+		// The plaintext path must never merge into a sealed slot either.
+		let k_plain = ctx.kidx(Const::Str(cipher.clone()));
+		assert_ne!(k_plain, k_a);
+		assert_ne!(k_plain, k_b);
 	}
 
 	/// P1-2 范围声明：循环体内的引用不允许清空（可能再次被执行）。

@@ -46,6 +46,9 @@ TOOL = Path(os.environ.get("OBSUCVIM_BIN", str(ROOT / "target/release/obsucvim")
 LUAU = REPO / ".tools/bin/luau"
 if not LUAU.exists():
     LUAU = Path("/home/user/tools/bin/luau")
+LUAUC = REPO / ".tools/bin/luau-compile"
+if not LUAUC.exists():
+    LUAUC = Path("/home/user/tools/bin/luau-compile")
 
 sys.path.insert(0, str(ROOT / "tests"))
 import artifact_profile as ap  # noqa: E402
@@ -342,6 +345,84 @@ def main() -> int:
             "p0_runtime_fallbacks_6_seeds_guard_and_noguard",
             fb_ok,
             fb_fail_detail or f"{len(SEEDS)} seeds x 2 guard modes x {len(sandboxes)} sandboxes = {len(SEEDS)*2*len(sandboxes)} runs",
+        )
+
+        # 3b. P0-A regression: seeds 34/38 on this workload used to corrupt
+        # select(i, ...) results (seed 34 printed "#" where "V" belonged;
+        # seed 38 raised "invalid argument #1 to 'select'"). Root cause:
+        # sealed-string ciphertext collisions were pooled by ciphertext
+        # alone, so the index-keyed runtime string cache served one
+        # literal's plaintext at another literal's site. Keep both seeds
+        # pinned under the default V15 configuration, guard and no-guard.
+        p0a_ok = True
+        p0a_detail = ""
+        for s in (34, 38):
+            for mode_name, extra in (("guard", []), ("noguard", ["--no-guard"])):
+                art = tmp / f"fb_p0a_{mode_name}_{s}.lua"
+                subprocess.run(
+                    [str(TOOL), "--preset", "v15", *extra, "--dialect", "luau", "--seed", str(s), str(fb_src), str(art)],
+                    check=True,
+                )
+                try:
+                    got_out = run_luau(art, readonly=False).strip()
+                except RuntimeError as e:
+                    got_out = f"<luau error: {e}>"
+                if got_out != expected_fb:
+                    p0a_ok = False
+                    p0a_detail = f"seed={s} mode={mode_name}: got={got_out!r}, expected={expected_fb!r}"
+                    break
+            if not p0a_ok:
+                break
+        check("p0a_fallback_seeds_34_38", p0a_ok, p0a_detail or "seeds 34/38 x guard/noguard match source output")
+
+        # 3c. P0-B regression (original input, NOT a reconstruction):
+        # tests/cases/strings.lua at seed 1234 used to materialize "xyA"
+        # instead of "xyz" for `"x" .. "y" .. "z"` — same sealed-ciphertext
+        # pool-collision root cause as 3b (the sealed "z" literal collided
+        # with "A" under different seal keys, shared one pool index, and
+        # the index-keyed runtime string cache served "A" at the "z"
+        # site). Verified on this HEAD: reverting the (cipher, seed, step)
+        # pool-key fix reproduces `concat:\txyA`; the fix yields
+        # `concat:\txyz`. Pin the historical seed plus four control seeds:
+        # every artifact must pass luau-compile, run with stdout identical
+        # to the source, and the concat line must be exactly `xyz`.
+        strings_src = ROOT / "tests/cases/strings.lua"
+
+        def run_luau_bytes(path: Path) -> bytes:
+            # strings.lua prints UTF-8 literals; compare raw bytes so the
+            # check does not depend on the sandbox locale encoding.
+            p = subprocess.run([str(LUAU), str(path)], capture_output=True, timeout=15)
+            if p.returncode != 0:
+                raise RuntimeError(f"luau failed ({p.returncode}) on {path}: {p.stderr!r}")
+            return p.stdout
+
+        expected_strings = run_luau_bytes(strings_src).strip()
+        p0b_ok = True
+        p0b_detail = ""
+        for s in (1234, 7, 42, 34, 38):
+            art = tmp / f"p0b_strings_{s}.lua"
+            subprocess.run(
+                [str(TOOL), "--preset", "v15", "--dialect", "luau", "--seed", str(s), str(strings_src), str(art)],
+                check=True,
+            )
+            lc = subprocess.run([str(LUAUC), str(art)], capture_output=True)
+            if lc.returncode != 0:
+                p0b_ok = False
+                p0b_detail = f"seed={s}: luau-compile failed"
+                break
+            try:
+                got_out = run_luau_bytes(art).strip()
+            except RuntimeError as e:
+                got_out = f"<luau error: {e}>".encode()
+            concat_lines = [ln for ln in got_out.splitlines() if ln.startswith(b"concat:")]
+            if got_out != expected_strings or concat_lines != [b"concat:\txyz\t1y"]:
+                p0b_ok = False
+                p0b_detail = f"seed={s}: concat={concat_lines!r} full_match={got_out == expected_strings}"
+                break
+        check(
+            "p0b_strings_seed_1234_concat_xyz",
+            p0b_ok,
+            p0b_detail or "seeds 1234/7/42/34/38: concat strictly 'xyz', stdout == source, luau-compile ok",
         )
 
         # Verify --preset vm (both --guard and --no-guard) in all_fallbacks_combined sandbox
