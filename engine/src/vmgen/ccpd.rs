@@ -552,6 +552,11 @@ pub struct CcpdFunctionData {
 	pub nop_code: u8,
 	pub nop_alias: u8,
 	pub clos_code: u8,
+	/// Wire bytes (this function's dialect) of the opcodes whose lane b
+	/// carries the per-variant constant bias: LoadK, GetGlobal,
+	/// SetGlobal, LoadStr. Function-level directory data like
+	/// `clos_code`; the bias value itself is never shipped.
+	pub bias_codes: [u8; 4],
 	/// `(site_pc, child_fn_index)` for every Closure record, in PC
 	/// order. The runtime links parent EP tables to child EPs through
 	/// these (the legacy km stream rewrite has no CCPD counterpart).
@@ -580,6 +585,37 @@ fn variant_word(build_salt: u32, fn_index: u32, block_id: u32, variant_id: u8, t
 	derive_mask(
 		build_salt ^ tag.wrapping_mul(0x9e37_79b9),
 		&DecodeContext::new(fn_index, block_id, variant_id).with_page_epoch(tag),
+	)
+}
+
+/// DecodeContext lane reserved for the per-variant constant bias
+/// derivation; payload columns use lanes 0..=4.
+const BIAS_LANE: u8 = 5;
+
+/// Per-variant constant-index bias in `1..=65520`. Derived from the
+/// variant's final `mask_seed`/`page_epoch` (plus fn/block ids) so the
+/// Luau `bdec` reproduces it from `vd2.ms`/`vd2.pe` alone; the value is
+/// never written into the variant directory. Distinctness across the
+/// four variants of a block is enforced in `build_function_ccpd` by
+/// re-seeding `mask_seed` (which also moves the bias).
+fn variant_bias(mask_seed: u32, fn_index: u32, block_id: u32, page_epoch: u32) -> u16 {
+	(derive_mask(
+		mask_seed,
+		&DecodeContext::new(fn_index, block_id, BIAS_LANE).with_page_epoch(page_epoch),
+	) % 65520
+		+ 1) as u16
+}
+
+/// Records whose logical lane b (runtime `u2`) carries a constant or
+/// global index and therefore takes the variant bias. Control-flow
+/// records (Jmp/Jf/Jt) are excluded: their jump-target lanes must stay
+/// unbiased. `LoadStr` is safe to include because the bias is added and
+/// removed around the whole 16-bit lane, so its `0x8000`/`0x4000`
+/// policy bits round-trip exactly and are gone before any handler runs.
+fn bias_target(rec: &FRec) -> bool {
+	matches!(
+		rec.kind,
+		FKind::Base(Op::LoadK | Op::GetGlobal | Op::SetGlobal | Op::LoadStr)
 	)
 }
 
@@ -617,6 +653,7 @@ fn payload_key(
 
 /// Encode one variant payload for a block slice. `perm[j]` is the
 /// logical lane written into physical column j.
+#[allow(clippy::too_many_arguments)]
 pub fn encode_variant_payload(
 	recs: &[FRec],
 	perm: &[u8; 4],
@@ -627,6 +664,7 @@ pub fn encode_variant_payload(
 	s_idx: usize,
 	fn_index: u32,
 	block_id: u32,
+	k_bias: u16,
 ) -> Vec<u8> {
 	let mut out = Vec::with_capacity(recs.len() * 6);
 	for (i, rec) in recs.iter().enumerate() {
@@ -644,7 +682,11 @@ pub fn encode_variant_payload(
 				mask_step,
 				i as u32,
 			);
-			let masked = (lane_of(rec, logical) as u32 + k % 65536) % 65536;
+			let mut value = lane_of(rec, logical) as u32;
+			if logical == 1 && bias_target(rec) {
+				value = (value + k_bias as u32) % 65536;
+			}
+			let masked = (value + k % 65536) % 65536;
 			isa::encode_u16var(&mut out, masked as u16);
 		}
 	}
@@ -664,6 +706,8 @@ pub fn decode_variant_payload(
 	mask_step: u32,
 	fn_index: u32,
 	block_id: u32,
+	k_bias: u16,
+	bias_codes: &[u8],
 ) -> Result<Vec<(u8, [u16; 4])>, String> {
 	if payload.len() < record_count {
 		return Err("ccpd payload: truncated opcode column".to_string());
@@ -701,6 +745,9 @@ pub fn decode_variant_payload(
 		for j in 0..4usize {
 			lanes[perm[j] as usize] = columns[j][i];
 		}
+		if bias_codes.contains(&opcodes[i]) {
+			lanes[1] = ((lanes[1] as u32 + 65536 - k_bias as u32) % 65536) as u16;
+		}
 		out.push((opcodes[i], lanes));
 	}
 	Ok(out)
@@ -719,12 +766,19 @@ pub fn build_function_ccpd(
 	fn_perm_code: u8,
 ) -> Result<CcpdFunctionData, String> {
 	let cfg = build_cfg(recs, leaders)?;
+	let bias_codes = [
+		map.code_for(Op::LoadK, s_idx),
+		map.code_for(Op::GetGlobal, s_idx),
+		map.code_for(Op::SetGlobal, s_idx),
+		map.code_for(Op::LoadStr, s_idx),
+	];
 	let mut bank: Vec<u8> = Vec::new();
 	let mut blocks = Vec::with_capacity(cfg.blocks.len());
 	for block in &cfg.blocks {
 		let slice = &recs[(block.start_pc - 1) as usize..=(block.end_pc - 1) as usize];
 		let mut variants: Vec<CcpdBlockVariant> = Vec::with_capacity(CCPD_VARIANTS as usize);
 		let mut used_perm_codes: Vec<u8> = Vec::new();
+		let mut used_biases: Vec<u16> = Vec::new();
 		let mut payloads: Vec<Vec<u8>> = Vec::new();
 		for v in 0..CCPD_VARIANTS {
 			// Distinct lane permutation per variant (deterministic
@@ -745,28 +799,36 @@ pub fn build_function_ccpd(
 				variant_word(build_salt, fn_index as u32, block.id as u32, v, 3);
 			let mask_step =
 				variant_word(build_salt, fn_index as u32, block.id as u32, v, 4) | 1;
+			let mut k_bias =
+				variant_bias(mask_seed, fn_index as u32, block.id as u32, epoch);
 			let mut payload = encode_variant_payload(
 				slice, &perm, mask_seed, epoch, mask_step, map, s_idx, fn_index as u32,
-				block.id as u32,
+				block.id as u32, k_bias,
 			);
 			// Degenerate guard (plan 7.6): four identical payloads
 			// would silently drop the diversity this feature exists
 			// for; re-seed deterministically instead of emitting them.
+			// The same re-seed also guarantees the four variant biases
+			// stay pairwise distinct (bias derives from mask_seed).
 			let mut guard = 0u32;
-			while payloads.iter().any(|p| *p == payload) && guard < 64 {
+			while (payloads.iter().any(|p| *p == payload) || used_biases.contains(&k_bias))
+				&& guard < 64
+			{
 				guard += 1;
 				mask_seed = mask_seed.wrapping_add(0x9e37 + guard);
+				k_bias = variant_bias(mask_seed, fn_index as u32, block.id as u32, epoch);
 				payload = encode_variant_payload(
 					slice, &perm, mask_seed, epoch, mask_step, map, s_idx,
-					fn_index as u32, block.id as u32,
+					fn_index as u32, block.id as u32, k_bias,
 				);
 			}
-			if payloads.iter().any(|p| *p == payload) {
+			if payloads.iter().any(|p| *p == payload) || used_biases.contains(&k_bias) {
 				return Err(format!(
 					"ccpd: cannot diversify variant {v} of block {}",
 					block.id
 				));
 			}
+			used_biases.push(k_bias);
 			// Roundtrip self-check: every variant must decode to the
 			// exact canonical slice (plan 7.6 / 11.2), at build time.
 			let decoded = decode_variant_payload(
@@ -778,6 +840,8 @@ pub fn build_function_ccpd(
 				mask_step,
 				fn_index as u32,
 				block.id as u32,
+				k_bias,
+				&bias_codes,
 			)?;
 			for (i, rec) in slice.iter().enumerate() {
 				let (opb, lanes) = decoded[i];
@@ -829,6 +893,7 @@ pub fn build_function_ccpd(
 		nop_code: map.code_for(Op::Nop, s_idx),
 		nop_alias: map.nop_alias[s_idx],
 		clos_code: map.code_for(Op::Closure, s_idx),
+		bias_codes,
 		closure_sites,
 	})
 }
@@ -873,6 +938,9 @@ impl CcpdFunctionData {
 		out.push(self.nop_code);
 		out.push(self.nop_alias);
 		out.push(self.clos_code);
+		for code in self.bias_codes {
+			out.push(code);
+		}
 		wvar(&mut out, self.entry_edge_id());
 		wvar(&mut out, self.total_records());
 		for bv in &self.blocks {
@@ -942,6 +1010,7 @@ pub struct CcpdSection {
 	pub nop_code: u8,
 	pub nop_alias: u8,
 	pub clos_code: u8,
+	pub bias_codes: [u8; 4],
 	pub entry_edge_id: u32,
 	pub total_records: u32,
 	pub blocks: Vec<CcpdSectionBlock>,
@@ -1005,6 +1074,7 @@ pub fn decode_section(bytes: &[u8], bank_len: usize) -> Result<CcpdSection, Stri
 	let nop_code = r.rb()?;
 	let nop_alias = r.rb()?;
 	let clos_code = r.rb()?;
+	let bias_codes = [r.rb()?, r.rb()?, r.rb()?, r.rb()?];
 	let entry_edge_id = r.var()?;
 	let total_records = r.var()?;
 	let mut blocks = Vec::with_capacity(block_count);
@@ -1174,6 +1244,7 @@ pub fn decode_section(bytes: &[u8], bank_len: usize) -> Result<CcpdSection, Stri
 		nop_code,
 		nop_alias,
 		clos_code,
+		bias_codes,
 		entry_edge_id,
 		total_records,
 		blocks,
@@ -1360,6 +1431,8 @@ mod tests {
 					v.mask_step,
 					3,
 					bv.block_id as u32,
+					variant_bias(v.mask_seed, 3, bv.block_id as u32, v.page_epoch),
+					&data.bias_codes,
 				)
 				.expect("decode variant");
 				assert_eq!(decoded, slice, "variant {} block {} roundtrip", v.variant_id, bv.block_id);
@@ -1370,6 +1443,58 @@ mod tests {
 					&& payloads[2] == payloads[3]),
 				"variants of a block must not all be byte-identical"
 			);
+		}
+	}
+
+	#[test]
+	fn variant_biases_nonzero_distinct_and_context_bound() {
+		let mut rng = Rng::new(5);
+		let map = OpMap::new(&mut rng);
+		let recs = sample_recs();
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7)
+			.expect("build ccpd data");
+		let expected: Vec<(u8, [u16; 4])> = recs
+			.iter()
+			.map(|r| (opcode_byte(r, &map, 2), [r.a, r.b, r.c, r.d]))
+			.collect();
+		for bv in &data.blocks {
+			let slice = &expected[(bv.start_pc - 1) as usize
+				..(bv.start_pc - 1) as usize + bv.record_count as usize];
+			let biases: Vec<u16> = bv
+				.variants
+				.iter()
+				.map(|v| variant_bias(v.mask_seed, 3, bv.block_id as u32, v.page_epoch))
+				.collect();
+			for &b in &biases {
+				assert!((1..=65520).contains(&b), "bias out of range: {b}");
+			}
+			let uniq: std::collections::HashSet<u16> = biases.iter().copied().collect();
+			assert_eq!(uniq.len(), 4, "block {} biases must be pairwise distinct", bv.block_id);
+			// Decoding a variant's payload with a *different* variant's
+			// bias must corrupt the biased constant lanes (records 0 and
+			// 4 of block 0 are LoadK), while the right bias round-trips.
+			let v0 = &bv.variants[0];
+			let payload = &data.bank
+				[v0.payload_offset as usize..(v0.payload_offset + v0.payload_len) as usize];
+			let wrong = decode_variant_payload(
+				payload,
+				bv.record_count as usize,
+				&v0.operand_perm,
+				v0.mask_seed,
+				v0.page_epoch,
+				v0.mask_step,
+				3,
+				bv.block_id as u32,
+				biases[1],
+				&data.bias_codes,
+			)
+			.expect("decode with wrong bias");
+			let has_loadk = slice
+				.iter()
+				.any(|(opb, _)| data.bias_codes.contains(opb));
+			if has_loadk {
+				assert_ne!(wrong, slice, "block {} wrong-bias decode must differ", bv.block_id);
+			}
 		}
 	}
 
@@ -1573,6 +1698,8 @@ mod tests {
 				v.mask_step,
 				3,
 				bv.block_id as u32,
+				variant_bias(v.mask_seed, 3, bv.block_id as u32, v.page_epoch),
+				&data.bias_codes,
 			)
 		};
 		decode(payload).expect("well-formed payload decodes");

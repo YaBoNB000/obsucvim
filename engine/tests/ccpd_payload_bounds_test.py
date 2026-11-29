@@ -119,7 +119,7 @@ function report(name, ok, detail) results[#results + 1] = (ok and "PASS " or "FA
 for i = 1, #results do print(results[i]) end
 '''
     return (
-        "BC = 4 WM = 257 WB = 31 PM = 123 FLOOR = math.floor\n"
+        "BC = 4 WM = 257 WB = 31 PM = 123 MZD = 0 FLOOR = math.floor\n"
         + helpers + "\n"
         + bdec + "\n"
         + ledger + cases + trailer

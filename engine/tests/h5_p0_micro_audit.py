@@ -90,7 +90,7 @@ def main():
             "let mut micro_carriers: Vec<Vec<u8>>",
             "local {ms}=(SALT%256+(CHQ%256)",
             "{mb}=_out _src=nil _out=nil _g=nil _akm=nil _akc=nil _pv=nil",
-            "local n=(BYTE(zB,o)-(zM+o*zS)%256)%256",
+            "local n=(BYTE(zB,o)-zf(o))%256",
             "MZD=(_mc-({expected}))%268435456",
         ])
         retired = all(x not in template for x in [

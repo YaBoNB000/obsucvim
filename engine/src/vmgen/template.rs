@@ -374,7 +374,8 @@ const M_FUSE_BRANCH_FALSE: usize = 56;
 const M_FUSE_BRANCH_TRUE: usize = 57;
 const M_FUSE_VARARG_TABLE: usize = 58;
 const M_CANARY: usize = 59;
-const M_SUPER_BASE: usize = 60;
+const M_READ_CK: usize = 60;
+const M_SUPER_BASE: usize = 61;
 const MICRO_SUPER_NAMES: [&str; 23] = [
 	"LoadStr", "GetGlobal", "SetGlobal", "Add", "Sub", "Mul", "Div", "Mod", "Pow", "Idiv",
 	"Unm", "Len", "Concat", "Lt", "Le", "Gt", "Ge", "Eq", "Ne", "TabN", "VarArgTabN",
@@ -535,7 +536,7 @@ fn micro_primitive_recipe(name: &str) -> Option<Vec<(usize, u8, u8)>> {
 		"NewTab" => vec![(M_FUSE_NEW_TABLE, 0, 0)],
 		"Not" => vec![(M_FUSE_NOT, 0, 0)],
 		"GetGlobal" => vec![
-			(M_READ_C, 1, 2),
+			(M_READ_CK, 1, 2),
 			(M_GET_GLOBAL, 2, 1),
 			(M_WRITE_V, 1, 2),
 		],
@@ -733,7 +734,7 @@ fn micro_op_body(index: usize, lit: &MicroLits, nop: &str, ccpd: bool) -> String
 	}
 	match index {
 		M_FUSE_LOAD_K => {
-			"local q = C[O[2] + 1] V[O[1] + 1] = q".to_string()
+			"local q = C[(O[2] - E.ka) % 65536 + 1] V[O[1] + 1] = q".to_string()
 		}
 		M_FUSE_MOVE => {
 			"local q = V[O[2] + 1] V[O[1] + 1] = q".to_string()
@@ -767,6 +768,10 @@ fn micro_op_body(index: usize, lit: &MicroLits, nop: &str, ccpd: bool) -> String
 		M_READ_V => "T[x] = V[O[y] + 1]".to_string(),
 		M_WRITE_V => "V[O[x] + 1] = T[y]".to_string(),
 		M_READ_C => "T[x] = C[O[y] + 1]".to_string(),
+		// Arch-Harden Task 5: constant read with the block-local
+		// accumulator removed (GetGlobal only; SetGlobal/LoadStr keep
+		// the plain M_READ_C so their indices stay unbiased).
+		M_READ_CK => "T[x] = C[(O[y] - E.ka) % 65536 + 1]".to_string(),
 		// V19 R5-b：strseal 镜像——非线性折叠（交叉半积+高位回混）+ 明文级联 _pv。
 		// 本 handler 作用域无 FLR——整除用幂二次 (x-(x%D))/D 同式镜面。
 		M_LOAD_STR => format!(
@@ -872,7 +877,9 @@ fn micro_op_body(index: usize, lit: &MicroLits, nop: &str, ccpd: bool) -> String
 		// Phase 18 P1-3: distributed runtime string-cache canary. `PD()` is the
 		// guard's bounded fail-closed abort (guard builds only).
 		M_CANARY => format!(
-			"do local c=O[1] local ok=(c==0 and RAWEQ(CHAR(65),{lit_a}) and TYP(STBL[{char_}])=={function})or(c==1 and RAWEQ(#({lit_abc}),3) and TYP(STBL[{char_}])=={function})or(c==2 and TYP(STBL)=={table_} and TYP(STBL[{char_}])=={function})or(c==3 and RAWEQ(CHAR(BYTE({lit_z})),{lit_z}) and TYP(STBL[{char_}])=={function}) if not ok then PD() end end",
+			"do local c=O[1] local ok=(c==0 and RAWEQ(CHAR(65),{lit_a}) and TYP(STBL[{char_}])=={function})or(c==1 and RAWEQ(#({lit_abc}),3) and TYP(STBL[{char_}])=={function})or(c==2 and TYP(STBL)=={table_} and TYP(STBL[{char_}])=={function})or(c==3 and RAWEQ(CHAR(BYTE({lit_z})),{lit_z}) and TYP(STBL[{char_}])=={function}) E.ka=(E.ka+(ok and {ka_ok} or {ka_fail}))%65536 if not ok then PD() end end",
+			ka_ok = super::isa::KA_DELTA_CANARY_OK,
+			ka_fail = super::isa::KA_DELTA_CANARY_FAIL,
 			lit_a = lit.canary_a,
 			lit_abc = lit.canary_abc,
 			lit_z = lit.canary_z,
@@ -880,7 +887,7 @@ fn micro_op_body(index: usize, lit: &MicroLits, nop: &str, ccpd: bool) -> String
 			table_ = lit.table_,
 			function = lit.function,
 		),
-		M_NOP => nop.to_string(),
+		M_NOP => format!("{nop} E.ka=(E.ka+{})%65536", super::isa::KA_DELTA_NOP),
 		M_MKSTR => format!(
 			"local ms=({mk1}*O[1]+{mk2})%65536 local q1=(O[2]-ms)%65536 local q2=(O[3]-ms)%65536 local q3=(O[4]-ms)%65536 local n=FLOOR(q3/256) local q={{q1%256,FLOOR(q1/256),q2%256,FLOOR(q2/256),q3%256}} V[O[1]+1]=(n>0) and CHAR(UNP(q,1,n)) or {empty}",
 			mk1 = lit.mk1, mk2 = lit.mk2, empty = lit.empty,
@@ -1178,8 +1185,12 @@ fn micro_factory_source(
 		extra.push(',');
 		extra.push_str(dp);
 	}
+	// Arch-Harden Task 3：微载体第二层掩码由线性 (zM + p*zS) 改为 65521 域
+	// 非线性折叠 zf(p)（种子含 MZD），与载体构建侧 _mf 同式；编码时 shell 的
+	// MZD 恒为初值 0（MZD=(_mc-…) 在 micro_fill 末尾才赋值），工厂解码时为
+	// 终值——干净环境两端同为 0，载体/环境校验失配则解码整体漂移 fail-closed。
 	let step_body = format!(
-		"local d1=(BYTE(zB,_ip)-(zM+_ip*zS)%256)%256 local d2=(BYTE(zB,_ip+1)-(zM+(_ip+1)*zS)%256)%256 local d3=(BYTE(zB,_ip+2)-(zM+(_ip+2)*zS)%256)%256 DK[1],DK[2],DK[3]=d1,d2,d3 local op,x,y=DK[z1],DK[z2],DK[z3] {dispatch}",
+		"local d1=(BYTE(zB,_ip)-zf(_ip))%256 local d2=(BYTE(zB,_ip+1)-zf(_ip+1))%256 local d3=(BYTE(zB,_ip+2)-zf(_ip+2))%256 DK[1],DK[2],DK[3]=d1,d2,d3 local op,x,y=DK[z1],DK[z2],DK[z3] {dispatch}",
 		dispatch = dispatch
 	);
 	let loop_src = match (variant / 4) % 3 {
@@ -1194,7 +1205,7 @@ fn micro_factory_source(
 		),
 	};
 	let src = format!(
-		"local function {fname}(E,a,b,c,d,o,R,N,zB,zM,zS,zC,z1,z2,z3{extra}) local V,C,S,X,G,vargs,vargc,ups,makefn,mget,resolve_call,HAS_LEN_META,FLOOR,ERR,TYP,GMT,RGET,RSET=E[1],E[2],E[3],E[4],E[5],E[6],E[7],E[8],E[9],E[10],E[11],E[13],E[15],E[16],E[17],E[18],E[19],E[20] local vd=E.vd vargc=(vargc-vd)%65536 local O={{a,b,c,d}} local T={{}} local DK={{}} local n=(BYTE(zB,o)-(zM+o*zS)%256)%256 local ip=o+1 local pe=ip+n-1 {loop_src} DK[1],DK[2],DK[3]=nil,nil,nil for _ti=1,3 do T[_ti]=nil end for _oi=1,4 do O[_oi]=nil end end ",
+		"local function {fname}(E,a,b,c,d,o,R,N,zB,zM,zS,zC,z1,z2,z3{extra}) local V,C,S,X,G,vargs,vargc,ups,makefn,mget,resolve_call,HAS_LEN_META,FLOOR,ERR,TYP,GMT,RGET,RSET=E[1],E[2],E[3],E[4],E[5],E[6],E[7],E[8],E[9],E[10],E[11],E[13],E[15],E[16],E[17],E[18],E[19],E[20] local vd=E.vd vargc=(vargc-vd)%65536 local O={{a,b,c,d}} local T={{}} local DK={{}} local zf=function(p) local s=(zM+p*zS+MZD)%65521 s=(s+(s%256)*FLOOR(s/256))%65521 return (s*257+FLOOR(s/256))%65521%256 end local n=(BYTE(zB,o)-zf(o))%256 local ip=o+1 local pe=ip+n-1 {loop_src} DK[1],DK[2],DK[3]=nil,nil,nil for _ti=1,3 do T[_ti]=nil end for _oi=1,4 do O[_oi]=nil end end ",
 		fname = fname,
 		extra = extra,
 		loop_src = loop_src,
@@ -1456,7 +1467,7 @@ const CCPD_HELPERS_LUA: &str = "local function CCPDMUL(s, m) local s1 = s % 1638
 
 /// CCPD block decoder (plan Phase F), textually parallel to the legacy
 /// bdec contract: masked window tables, bp/be/br, cache remask.
-const CCPD_BDEC_LUA: &str = "local function bdec(E, bi) local pf = E.bt local fi = ((pf.sx - PM - 1) % 65521) + 1 E.er = E.er + 1 local wm = (E.er * WM + bi * WB + fi) % 65536 local visit = (E.bv[bi] or 0) + 1 E.bv[bi] = visit local edge = E.edge E.cedge = edge E.bid = bi local var = CCPDV(E.fctx, edge, bi - 1, visit, pf.csa) local ck = (bi * pf.cd.ne + edge) * 4 + var local c = E.bch[ck] if c then local om = c[8] for wx = 1, #c[1] do c[1][wx] = (c[1][wx] - om + wm) % 256 c[2][wx] = (c[2][wx] - om + wm) % 65536 c[3][wx] = (c[3][wx] - om + wm) % 65536 c[4][wx] = (c[4][wx] - om + wm) % 65536 c[5][wx] = (c[5][wx] - om + wm) % 65536 end c[8] = wm E.ww, E.w0, E.w1, E.w2, E.w3 = c[1], c[2], c[3], c[4], c[5] E.bp, E.be = c[6], c[7] E.br = wm return end if BC == 0 and E.ww then local old = {E.ww, E.w0, E.w1, E.w2, E.w3} for wl = 1, 5 do local wt = old[wl] if wt then for wx = 1, #wt do wt[wx] = nil end end end E.ww, E.w0, E.w1, E.w2, E.w3 = nil, nil, nil, nil, nil end local blk = pf.cd.blocks[bi] if blk.inc[edge] == nil then E[16](0, 0) end local vd2 = blk.vs[var + 1] local bk = pf.bk local l = blk.ep - blk.sp + 1 local base = vd2.po local limit = base + vd2.pl if limit > #bk then E[16](0, 0) end if vd2.pl < 5 * l then E[16](0, 0) end local pos = base local function rbyte() pos = pos + 1 if pos > limit then E[16](0, 0) end return bk[pos] end local function rvar() local b1 = rbyte() if b1 < 128 then return b1 end local b2 = rbyte() if b2 < 128 then return (b1 - 128) + b2 * 128 end local b3 = rbyte() if b3 < 128 then return (b1 - 128) + (b2 - 128) * 128 + b3 * 16384 end local b4 = rbyte() return (b1 - 128) + (b2 - 128) * 128 + (b3 - 128) * 16384 + b4 * 2097152 end local pm = CCPDPM(vd2.pc) local proto = fi - 1 local bidx = bi - 1 local u0, u1, u2, u3, u4 = {}, {}, {}, {} for i = 1, l do local k = CCPDM(vd2.ms, proto, bidx, 0, (vd2.pe + (i - 1) * vd2.mt) % 268435456) u0[i] = (rbyte() - k % 256) % 256 end local cols = {} for j = 1, 4 do local col = {} for i = 1, l do local v = rvar() local k = CCPDM(vd2.ms, proto, bidx, j, (vd2.pe + (i - 1) * vd2.mt) % 268435456) col[i] = (v - k % 65536) % 65536 end cols[j] = col end if pos ~= limit then E[16](0, 0) end local lanes = {u1, u2, u3, u4} for j = 1, 4 do lanes[pm[j] + 1] = cols[j] end u1, u2, u3, u4 = lanes[1], lanes[2], lanes[3], lanes[4] local clos = pf.cd.clos for i = 1, l do if u0[i] == clos then u2[i] = u2[i] + 1 end end for wx = 1, l do u0[wx] = (u0[wx] + wm) % 256 u1[wx] = (u1[wx] + wm) % 65536 u2[wx] = (u2[wx] + wm) % 65536 u3[wx] = (u3[wx] + wm) % 65536 u4[wx] = (u4[wx] + wm) % 65536 end local nc = {u0, u1, u2, u3, u4, blk.sp, blk.ep, wm} if BC > 0 then E.bch[ck] = nc E.bq[#E.bq + 1] = ck if #E.bq > BC then local oid = E.bq[1] for qx = 1, #E.bq - 1 do E.bq[qx] = E.bq[qx + 1] end E.bq[#E.bq] = nil local oc = E.bch[oid] E.bch[oid] = nil if oc then for wl = 1, 5 do local wt = oc[wl] if wt then for wx = 1, #wt do wt[wx] = nil end oc[wl] = nil end end end end end E.ww, E.w0, E.w1, E.w2, E.w3 = u0, u1, u2, u3, u4 E.bp, E.be = blk.sp, blk.ep E.br = wm end";
+const CCPD_BDEC_LUA: &str = "local function bdec(E, bi) E.ka = 0 local pf = E.bt local fi = ((pf.sx - PM - 1) % 65521) + 1 E.er = E.er + 1 local wm = (E.er * WM + bi * WB + fi) % 65536 local visit = (E.bv[bi] or 0) + 1 E.bv[bi] = visit local edge = E.edge E.cedge = edge E.bid = bi local var = CCPDV(E.fctx, edge, bi - 1, visit, pf.csa) local ck = (bi * pf.cd.ne + edge) * 4 + var local c = E.bch[ck] if c then local om = c[8] for wx = 1, #c[1] do c[1][wx] = (c[1][wx] - om + wm) % 256 c[2][wx] = (c[2][wx] - om + wm) % 65536 c[3][wx] = (c[3][wx] - om + wm) % 65536 c[4][wx] = (c[4][wx] - om + wm) % 65536 c[5][wx] = (c[5][wx] - om + wm) % 65536 end c[8] = wm E.ww, E.w0, E.w1, E.w2, E.w3 = c[1], c[2], c[3], c[4], c[5] E.bp, E.be = c[6], c[7] E.br = wm return end if BC == 0 and E.ww then local old = {E.ww, E.w0, E.w1, E.w2, E.w3} for wl = 1, 5 do local wt = old[wl] if wt then for wx = 1, #wt do wt[wx] = nil end end end E.ww, E.w0, E.w1, E.w2, E.w3 = nil, nil, nil, nil, nil end local blk = pf.cd.blocks[bi] if blk.inc[edge] == nil then E[16](0, 0) end local vd2 = blk.vs[var + 1] local bk = pf.bk local l = blk.ep - blk.sp + 1 local base = vd2.po local limit = base + vd2.pl if limit > #bk then E[16](0, 0) end if vd2.pl < 5 * l then E[16](0, 0) end local pos = base local function rbyte() pos = pos + 1 if pos > limit then E[16](0, 0) end return bk[pos] end local function rvar() local b1 = rbyte() if b1 < 128 then return b1 end local b2 = rbyte() if b2 < 128 then return (b1 - 128) + b2 * 128 end local b3 = rbyte() if b3 < 128 then return (b1 - 128) + (b2 - 128) * 128 + b3 * 16384 end local b4 = rbyte() return (b1 - 128) + (b2 - 128) * 128 + (b3 - 128) * 16384 + b4 * 2097152 end local pm = CCPDPM(vd2.pc) local proto = fi - 1 local bidx = bi - 1 local u0, u1, u2, u3, u4 = {}, {}, {}, {} for i = 1, l do local k = CCPDM(vd2.ms, proto, bidx, 0, (vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456) u0[i] = (rbyte() - k % 256) % 256 end local cols = {} for j = 1, 4 do local col = {} for i = 1, l do local v = rvar() local k = CCPDM(vd2.ms, proto, bidx, j, (vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456) col[i] = (v - k % 65536) % 65536 end cols[j] = col end if pos ~= limit then E[16](0, 0) end local lanes = {u1, u2, u3, u4} for j = 1, 4 do lanes[pm[j] + 1] = cols[j] end u1, u2, u3, u4 = lanes[1], lanes[2], lanes[3], lanes[4] local clos = pf.cd.clos for i = 1, l do if u0[i] == clos then u2[i] = u2[i] + 1 end end local kb = (CCPDM(vd2.ms, proto, bidx, 5, vd2.pe) % 65520) + 1 local lk, gg, sg, ls = pf.cd.lk, pf.cd.gg, pf.cd.sg, pf.cd.ls for i = 1, l do local oi = u0[i] if oi == lk or oi == gg or oi == sg or oi == ls then u2[i] = (u2[i] - kb) % 65536 end end for wx = 1, l do u0[wx] = (u0[wx] + wm) % 256 u1[wx] = (u1[wx] + wm) % 65536 u2[wx] = (u2[wx] + wm) % 65536 u3[wx] = (u3[wx] + wm) % 65536 u4[wx] = (u4[wx] + wm) % 65536 end local nc = {u0, u1, u2, u3, u4, blk.sp, blk.ep, wm} if BC > 0 then E.bch[ck] = nc E.bq[#E.bq + 1] = ck if #E.bq > BC then local oid = E.bq[1] for qx = 1, #E.bq - 1 do E.bq[qx] = E.bq[qx + 1] end E.bq[#E.bq] = nil local oc = E.bch[oid] E.bch[oid] = nil if oc then for wl = 1, 5 do local wt = oc[wl] if wt then for wx = 1, #wt do wt[wx] = nil end oc[wl] = nil end end end end end E.ww, E.w0, E.w1, E.w2, E.w3 = u0, u1, u2, u3, u4 E.bp, E.be = blk.sp, blk.ep E.br = wm end";
 
 pub fn generate(
 	map: &OpMap,
@@ -1862,7 +1873,7 @@ __FVARM__        else
 	let ccpd_walk: String = if ccpd {
 		walk_head_emit.replace(
 			"        else\n          ncode = rv()\n          W = {}\n          for i = 1, ncode do W[i] = rb() end\n          __CODE_EXTRA__\n          got = got + 1\n        end",
-			"        elseif tag == TCD then\n          local ver = rb() local vc = rb()\n          if ver ~= 1 or vc ~= 4 then local _ivz = false _ivz = _ivz[_ivz] end\n          local nb = rv() local ne = rv() local salt = rv()\n          local fpc = rb() local nopc = rb() local nopa = rb() local clc = rb()\n          local ee = rv() local tn2 = rv()\n          if ee >= ne then local _ivz = false _ivz = _ivz[_ivz] end\n          local blks = {} local jm, tk, bf, ft = {}, {}, {}, {}\n          for bidx = 1, nb do\n            local bid = rv() local sp = rv() local ep = rv()\n            if bid ~= bidx - 1 or sp < 1 or ep < sp then local _ivz = false _ivz = _ivz[_ivz] end\n            local nin = rv() local inc = {}\n            for k = 1, nin do local eid = rv() local kb = rb() local spc = rv() if eid >= ne then local _ivz = false _ivz = _ivz[_ivz] end inc[eid] = kb end\n            local vs = {}\n            for v = 1, 4 do local vid = rb() local pc2 = rb() local pe = rv() local po = rv() local pl = rv() local ms = rv() local mt = rv() if vid ~= v - 1 or pc2 >= 24 then local _ivz = false _ivz = _ivz[_ivz] end vs[v] = { pc = pc2, pe = pe, po = po, pl = pl, ms = ms, mt = mt } end\n            blks[bidx] = { sp = sp, ep = ep, inc = inc, vs = vs }\n          end\n          local nm = rv()\n          if nm ~= tn2 then local _ivz = false _ivz = _ivz[_ivz] end\n          for pc = 1, nm do local j = rv() local t = rv() local f = rv() local l = rv() if j > ne or t > ne or f > ne or l > ne then local _ivz = false _ivz = _ivz[_ivz] end if j > 0 then jm[pc] = j - 1 end if t > 0 then tk[pc] = t - 1 end if f > 0 then bf[pc] = f - 1 end if l > 0 then ft[pc] = l - 1 end end\n          local ncs = rv() local cs = {} for sj = 1, ncs do local spc2 = rv() local ch2 = rv() cs[sj] = { spc2, ch2 } end local nex = rv() for sj = 1, nex do rv() end CD = { salt = salt, ee = ee, tn = tn2, blocks = blks, jm = jm, tk = tk, bf = bf, ft = ft, clos = clc, cs = cs, ne = ne }\n          got = got + 1\n        else\n          ncode = rv()\n          local bl2 = rv()\n          BK = {}\n          for i = 1, bl2 do BK[i] = rb() end\n          __CODE_EXTRA__\n          got = got + 1\n        end",
+			"        elseif tag == TCD then\n          local ver = rb() local vc = rb()\n          if ver ~= 1 or vc ~= 4 then local _ivz = false _ivz = _ivz[_ivz] end\n          local nb = rv() local ne = rv() local salt = rv()\n          local fpc = rb() local nopc = rb() local nopa = rb() local clc = rb() local lkc = rb() local ggc = rb() local sgc = rb() local lsc = rb()\n          local ee = rv() local tn2 = rv()\n          if ee >= ne then local _ivz = false _ivz = _ivz[_ivz] end\n          local blks = {} local jm, tk, bf, ft = {}, {}, {}, {}\n          for bidx = 1, nb do\n            local bid = rv() local sp = rv() local ep = rv()\n            if bid ~= bidx - 1 or sp < 1 or ep < sp then local _ivz = false _ivz = _ivz[_ivz] end\n            local nin = rv() local inc = {}\n            for k = 1, nin do local eid = rv() local kb = rb() local spc = rv() if eid >= ne then local _ivz = false _ivz = _ivz[_ivz] end inc[eid] = kb end\n            local vs = {}\n            for v = 1, 4 do local vid = rb() local pc2 = rb() local pe = rv() local po = rv() local pl = rv() local ms = rv() local mt = rv() if vid ~= v - 1 or pc2 >= 24 then local _ivz = false _ivz = _ivz[_ivz] end vs[v] = { pc = pc2, pe = pe, po = po, pl = pl, ms = ms, mt = mt } end\n            blks[bidx] = { sp = sp, ep = ep, inc = inc, vs = vs }\n          end\n          local nm = rv()\n          if nm ~= tn2 then local _ivz = false _ivz = _ivz[_ivz] end\n          for pc = 1, nm do local j = rv() local t = rv() local f = rv() local l = rv() if j > ne or t > ne or f > ne or l > ne then local _ivz = false _ivz = _ivz[_ivz] end if j > 0 then jm[pc] = j - 1 end if t > 0 then tk[pc] = t - 1 end if f > 0 then bf[pc] = f - 1 end if l > 0 then ft[pc] = l - 1 end end\n          local ncs = rv() local cs = {} for sj = 1, ncs do local spc2 = rv() local ch2 = rv() cs[sj] = { spc2, ch2 } end local nex = rv() for sj = 1, nex do rv() end CD = { salt = salt, ee = ee, tn = tn2, blocks = blks, jm = jm, tk = tk, bf = bf, ft = ft, clos = clc, lk = lkc, gg = ggc, sg = sgc, ls = lsc, cs = cs, ne = ne }\n          got = got + 1\n        else\n          ncode = rv()\n          local bl2 = rv()\n          BK = {}\n          for i = 1, bl2 do BK[i] = rb() end\n          __CODE_EXTRA__\n          got = got + 1\n        end",
 		)
 	} else {
 		String::new()
@@ -2674,7 +2685,7 @@ __FVARM__        else
 			// V19 R5-a（微码载体同改）：非线性折叠 + 明文级联 _pv；
 			// 镜面 = 编译侧 encrypted 循环（同式 fold_key_nl + prev）。
 			micro_fill.push_str(&format!(
-				"do local _src={carrier} local _out=\"\" local _ch=CHAR local _g=({seed}) local _akm=({km}) local _akc=({kc}) local _pv=0 for {mi}=1,#_src do _g=(_akm*_g+_akc+_pv)%268435456 local _x=(_g+(_g%16384)*FLR(_g/16384))%268435456 _x=(_x*257+FLR(_x/65536))%268435456 local _v=(BYTE(_src,{mi})-(((_x%256)+(FLR(_x/256)%256)+(FLR(_x/65536)%256)+FLR(_x/16777216))%256)%256)%256 _mc=(_mc*257+_v)%268435456 _pv=_v _out=_out.._ch((_v+({ms}+{mi}*{mt})%256)%256) end {mb}=_out _src=nil _out=nil _g=nil _akm=nil _akc=nil _pv=nil end ",
+				"do local _src={carrier} local _out=\"\" local _ch=CHAR local _g=({seed}) local _akm=({km}) local _akc=({kc}) local _pv=0 for {mi}=1,#_src do _g=(_akm*_g+_akc+_pv)%268435456 local _x=(_g+(_g%16384)*FLR(_g/16384))%268435456 _x=(_x*257+FLR(_x/65536))%268435456 local _v=(BYTE(_src,{mi})-(((_x%256)+(FLR(_x/256)%256)+(FLR(_x/65536)%256)+FLR(_x/16777216))%256)%256)%256 _mc=(_mc*257+_v)%268435456 _pv=_v local _mf=({ms}+{mi}*{mt}+MZD)%65521 _mf=(_mf+(_mf%256)*FLR(_mf/256))%65521 _mf=(_mf*257+FLR(_mf/256))%65521%256 _out=_out.._ch((_v+_mf)%256) end {mb}=_out _src=nil _out=nil _g=nil _akm=nil _akc=nil _pv=nil end ",
 				mi = mi,
 				carrier = lua_dstr(&encrypted),
 				seed = seed_e,
@@ -3382,7 +3393,7 @@ let chaff_lane = rng.int(1, 4) as usize;
 			cache_pack = cache_pack,
 		);
 		let bdec_src = format!(
-			"local function bdec(E, bi) local pf=E.bt local fi=((pf.sx-PM-1)%65521)+1 E.er=E.er+1 local wm=(E.er*WM+bi*WB+fi)%65536 local c = E.bch[bi] if c then local om=c[8] for wx=1,#c[1] do {remask} end c[8]=wm E.ww, E.w0, E.w1, E.w2, E.w3 = {cache_hit} E.bp, E.be = c[6], c[7] E.br=wm return end {wipe} local qi=QF[fi] local fkm=2*((KM+qi*FQ+fi*FI)%16000000)+1 local fkc=(KC+qi*KQ+fi*KI)%268435456 local fpb=(PB+qi*BQ+fi*BI)%268435456 local frp=3+((qi*RQ+fi*RI)%7) local s0 = pf.bs[bi] local l = pf.bl[bi] local pzb=((PZ1%65521)*((fi+FQ)%65521)+(PZ3%65521)*((qi+KI)%65521)+(PZ4%65521)*((bi+RI)%65521)+(MZD%65521)*((s0+RQ)%65521)+(E.pg%65521)*((s0+fi+RP)%65521))%268435456 {svbx}local st = (PS + fi * PT + s0 * fpb + _sv + QF[fi] * CQB + pzb) % 268435456 local t0, t1, t2, t3, t4 = {{}}, {{}}, {{}}, {{}}, {{}} local x = pf.bx local off = pf.bo[bi] for i = 1, l do {dec_lanes} if i%frp==0 then st=(st+qi*RS+(s0+i-1)*RP)%268435456 end end {normalize} for wx=1,#u0 do u0[wx]=(u0[wx]+wm)%256 u1[wx]=(u1[wx]+wm)%65536 u2[wx]=(u2[wx]+wm)%65536 u3[wx]=(u3[wx]+wm)%65536 u4[wx]=(u4[wx]+wm)%65536 end {store} E.ww, E.w0, E.w1, E.w2, E.w3 = u0, u1, u2, u3, u4 E.bp, E.be = s0, s0 + l - 1 E.br=wm end",
+			"local function bdec(E, bi) E.ka=0 local pf=E.bt local fi=((pf.sx-PM-1)%65521)+1 E.er=E.er+1 local wm=(E.er*WM+bi*WB+fi)%65536 local c = E.bch[bi] if c then local om=c[8] for wx=1,#c[1] do {remask} end c[8]=wm E.ww, E.w0, E.w1, E.w2, E.w3 = {cache_hit} E.bp, E.be = c[6], c[7] E.br=wm return end {wipe} local qi=QF[fi] local fkm=2*((KM+qi*FQ+fi*FI)%16000000)+1 local fkc=(KC+qi*KQ+fi*KI)%268435456 local fpb=(PB+qi*BQ+fi*BI)%268435456 local frp=3+((qi*RQ+fi*RI)%7) local s0 = pf.bs[bi] local l = pf.bl[bi] local pzb=((PZ1%65521)*((fi+FQ)%65521)+(PZ3%65521)*((qi+KI)%65521)+(PZ4%65521)*((bi+RI)%65521)+(MZD%65521)*((s0+RQ)%65521)+(E.pg%65521)*((s0+fi+RP)%65521))%268435456 {svbx}local st = (PS + fi * PT + s0 * fpb + _sv + QF[fi] * CQB + pzb) % 268435456 local t0, t1, t2, t3, t4 = {{}}, {{}}, {{}}, {{}}, {{}} local x = pf.bx local off = pf.bo[bi] for i = 1, l do {dec_lanes} if i%frp==0 then st=(st+qi*RS+(s0+i-1)*RP)%268435456 end end {normalize} for wx=1,#u0 do u0[wx]=(u0[wx]+wm)%256 u1[wx]=(u1[wx]+wm)%65536 u2[wx]=(u2[wx]+wm)%65536 u3[wx]=(u3[wx]+wm)%65536 u4[wx]=(u4[wx]+wm)%65536 end {store} E.ww, E.w0, E.w1, E.w2, E.w3 = u0, u1, u2, u3, u4 E.bp, E.be = s0, s0 + l - 1 E.br=wm end",
 			svbx = sv_bx_rt,
 			cache_hit = cache_hit,
 			remask = cache_remask,

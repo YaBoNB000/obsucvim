@@ -887,8 +887,21 @@ let v2h = nm.take();
 	let alphabet = carrier.alphabet;
 	let mut all_words: Vec<u32> = Vec::new();
 let mut chunk_info: Vec<(usize, usize, usize)> = Vec::new();
+	// Outer-layer chunk chaining: every chunk after the first mixes a
+	// 28-bit polynomial hash of the previous chunk's plaintext into the
+	// keystream state before advancing, so blocks can no longer be
+	// decrypted independently (mirrored by the `b[fb]` feedback in the
+	// generated chunk leaf functions).
+	let mut prev_plain: Option<&[u8]> = None;
 	for chunks in chunked.iter() {
 		for chunk in chunks.iter() {
+			if let Some(prev) = prev_plain {
+				let mut h: i64 = 0;
+				for &bv in prev.iter() {
+					h = (h * 257 + bv as i64) % 268435456;
+				}
+				ks_state = (ks_state + h) % 268435456;
+			}
 			ks_state = (km1 * ks_state + kc1) % 268435456;
 			ks_state = (km2 * ks_state + kc2) % 268435456;
 			ks_state = (km3 * ks_state + kc3) % 268435456;
@@ -913,6 +926,7 @@ let start_word = all_words.len() + 1;
 			}
 			let num_words = xb.len() / 4;
 			chunk_info.push((start_word, num_words, byte_len));
+			prev_plain = Some(chunk.as_slice());
 		}
 	}
 	let bm0 = rng.int(1, 4_294_967_295) as i64;
@@ -1157,17 +1171,39 @@ let local_lo = (g - 1) % BW_SLOT_WORDS + 1;
 					s_tc = s_tcat, t = nt, blen = blen
 				)
 			};
+			// Chunk chaining (chunk_idx > 1): feed a 28-bit polynomial
+			// hash of the previous chunk's plaintext into the kg
+			// feedback slot, mirroring the Rust-side keystream mix.
+			// Chunk 1 keeps the initial ks_frag_b feedback untouched.
+			let chunk_idx = k * CHUNKS + j + 1;
+			let chain_src = if chunk_idx > 1 {
+				let cp = nm.take_avoid(CH_AVOID);
+				let ch = nm.take_avoid(CH_AVOID);
+				let ci = nm.take_avoid(CH_AVOID);
+				format!(
+					"do local {cp}=C[{prev}];local {ch}=0;for {ci}=1,#{cp} do {ch}=({ch}*257+b[{sb}]({cp},{ci}))%268435456 end;b[{fb}]={ch} end; ",
+					cp = cp,
+					ch = ch,
+					ci = ci,
+					prev = chunk_idx - 1,
+					sb = prim_extra.0,
+					fb = kfrag[0]
+				)
+			} else {
+				String::new()
+			};
 			let src = format!(
 				"function(b,C,{ra},{rb},{rc},{rd},{re}) \
 				 local {km}=(b[{kfa}]+b[{kfb}])%4294967296;local {kc}=(b[{kfc}]-b[{kfd}])%4294967296; \
 				 local {t}={{}}; local {g}={sw}; \
-			local {kv}=b[{kg}](b); local {ax}=(({kv})+(({kv})%16384)*((({kv})-(({kv})%16384))/16384))%268435456; {ax}=(({ax})*257+((({ax})-(({ax})%65536))/65536))%268435456; local {kn}=((({ax})%256)+((({ax})-(({ax})%256))/256)%256+((({ax})-(({ax})%65536))/65536)%256+((({ax})-(({ax})%16777216))/16777216))%256; \
+				{chain}local {kv}=b[{kg}](b); local {ax}=(({kv})+(({kv})%16384)*((({kv})-(({kv})%16384))/16384))%268435456; {ax}=(({ax})*257+((({ax})-(({ax})%65536))/65536))%268435456; local {kn}=((({ax})%256)+((({ax})-(({ax})%256))/256)%256+((({ax})-(({ax})%65536))/65536)%256+((({ax})-(({ax})%16777216))/16777216))%256; \
 				 local {ti}=1; \
 				 {segs}\
 				 {qc_src} {qr_src} \
 				 C[{idx}]={final_concat}; \
 				 return {ret},C,{rc},{rb},{rd},{re},{ra} end",
 				idx = k * CHUNKS + j + 1,
+				chain = chain_src,
 				segs = seg_code,
 				sw = sw,
 				final_concat = final_concat,

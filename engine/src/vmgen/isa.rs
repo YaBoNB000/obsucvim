@@ -414,6 +414,17 @@ pub(crate) fn fold_key_nl(state: u64) -> u8 {
 	(((x % 256) + ((x / 256) % 256) + ((x / 65536) % 256) + (x / 16_777_216)) % 256) as u8
 }
 
+/// Arch-Harden Task 5: block-local accumulator (`E.ka`) fold deltas.
+/// `compiler.rs` pre-biases LoadK/GetGlobal constant indices by the
+/// expected in-block accumulation; the v15 micro bodies in
+/// `template.rs` fold exactly these deltas in `M_NOP`/`M_CANARY` and
+/// subtract `E.ka` when reading constants, so deleting a Nop/Canary
+/// record (or failing its checks) desynchronizes every later constant
+/// read in the block. All arithmetic is mod 65536 on both sides.
+pub(crate) const KA_DELTA_NOP: u16 = 41;
+pub(crate) const KA_DELTA_CANARY_OK: u16 = 1;
+pub(crate) const KA_DELTA_CANARY_FAIL: u16 = 997;
+
 pub fn num_to_dyadic(v: f64) -> (bool, u64, i32) {
 	let bits = v.to_bits();
 	let neg = bits >> 63 != 0;

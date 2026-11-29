@@ -843,6 +843,81 @@ impl<'a> Ctx<'a> {
 				if m[3] { r.d = self.rng.int(0, 65535) as u16; }
 			}
 		}
+		// The final-record verifier runs on the unbiased stream, before
+		// the Task 5 ka pre-bias below deliberately moves LoadK/GetGlobal
+		// constant indices out of range; every lane checksum (chaff,
+		// osum, osum2) is computed after the bias, over the stored lanes,
+		// exactly as the runtime recomputes them.
+		let final_limits = super::verify::VerifierLimits {
+			nregs,
+			max_register_value: if self.scatter { 4095 } else { nregs.saturating_sub(1) },
+			nconsts: self.consts.len(),
+			nupvalues: self.upsrc.len(),
+			nprototypes: self.program.fns.len(),
+			max_canary_id: if self.canary { Some(3) } else { None },
+		};
+		if let Err(e) = super::verify::verify_final_records(
+			fn_index,
+			&recs,
+			&final_limits,
+			&fv_vocab,
+			&leaders,
+		) {
+			crate::limits::fatal(&e.to_string());
+		}
+		// Arch-Harden Task 5: block-local accumulator (`E.ka`) binding.
+		// In v15 mode (`self.scatter` carries `do_v15` from main), walk
+		// the final record stream per basic block (boundaries = the
+		// remapped `leaders`, identical to the runtime's bdec blocks):
+		// every Nop/Canary record folds a fixed delta into `E.ka` at
+		// runtime, so pre-bias the constant index of every later
+		// LoadK/GetGlobal in the same block by the expected
+		// accumulation. The runtime subtracts the live `E.ka`, which
+		// `bdec` resets to 0 at every block entry, so multi-predecessor
+		// merges and loop backedges always start from 0 on both sides.
+		// Fused records: a LoadK in slot X biases lane b, in slot Y
+		// lane d (the trampoline passes them as the tail handler's b).
+		if self.scatter {
+			let leader_set: std::collections::BTreeSet<u16> =
+				leaders.iter().copied().collect();
+			let loadk_idx = isa::op_index(Op::LoadK) as u8;
+			let mut expected_ka: u32 = 0;
+			for (idx, r) in recs.iter_mut().enumerate() {
+				if idx > 0 && leader_set.contains(&((idx + 1) as u16)) {
+					expected_ka = 0;
+				}
+				match r.kind {
+					super::fuse::FKind::Base(Op::Nop) => {
+						expected_ka =
+							(expected_ka + isa::KA_DELTA_NOP as u32) % 65536;
+					}
+					super::fuse::FKind::Base(Op::Canary) => {
+						expected_ka =
+							(expected_ka + isa::KA_DELTA_CANARY_OK as u32) % 65536;
+					}
+					super::fuse::FKind::Base(Op::LoadK)
+					| super::fuse::FKind::Base(Op::GetGlobal) => {
+						if expected_ka > 0 {
+							r.b = ((r.b as u32 + expected_ka) % 65536) as u16;
+						}
+					}
+					super::fuse::FKind::Fused(k) => {
+						if let Some(&(x, y)) = fv_vocab.get(k as usize) {
+							if x == loadk_idx {
+								if expected_ka > 0 {
+									r.b = ((r.b as u32 + expected_ka) % 65536) as u16;
+								}
+							} else if y == loadk_idx {
+								if expected_ka > 0 {
+									r.d = ((r.d as u32 + expected_ka) % 65536) as u16;
+								}
+							}
+						}
+					}
+					_ => {}
+				}
+			}
+		}
 		let chaff_mod = 65_521u64;
 		let mut chaff = (((fn_index as u64 + 1) * self.program.chaff_fn as u64)
 			% chaff_mod) as u64;
@@ -929,23 +1004,6 @@ impl<'a> Ctx<'a> {
 				let pos = (st as u64) * ncode64 + (p as u64) + 1;
 				osum2 = (osum2 + (pos % 4294967296) * vals[k]) % 4294967296;
 			}
-		}
-		let final_limits = super::verify::VerifierLimits {
-			nregs,
-			max_register_value: if self.scatter { 4095 } else { nregs.saturating_sub(1) },
-			nconsts: self.consts.len(),
-			nupvalues: self.upsrc.len(),
-			nprototypes: self.program.fns.len(),
-			max_canary_id: if self.canary { Some(3) } else { None },
-		};
-		if let Err(e) = super::verify::verify_final_records(
-			fn_index,
-			&recs,
-			&final_limits,
-			&fv_vocab,
-			&leaders,
-		) {
-			crate::limits::fatal(&e.to_string());
 		}
 		// CCPD (rebased plan, Phase 1/4): with the final record stream and
 		// remapped leaders fixed, build the CFG + block variants and the

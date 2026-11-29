@@ -1798,3 +1798,86 @@ H1–H6 成本归因、Family A/B 的全部性能预测、B 的 yield
 `2b269170222484a0356a6046099b99814f45a4fd49a4e5af16b485acd199fd70`
 （同 seed 双构建逐字节一致，stock Luau 输出 `777`，
 luau-compile 通过）。
+
+## 24. 架构级抗静态逆向加固 Task 1–5（2026-11-29，依 `Obsucvim Arch Hardening Full.md`，基线 `ce3d99f`）
+
+### 24.1 实施内容
+
+- **Task 1（v15 外层分块链式哈希）**：`v15.rs` 加密端在 `chunk_info` 循环维持
+  `prev_plain`，每块推进 3 步 LCG 前把上一块明文的 28-bit 多项式哈希
+  `h=(h*257+b)%268435456` 混入 `ks_state`；生成端在块函数
+  `local {kv}=b[{kg}](b);` 之前（`chunk_idx>1`）注入
+  `do local {p}=C[{prev}];…b[{fb}]={h} end;`（3 个新名经
+  `nm.take_avoid(CH_AVOID)`），写回 `kg` 的 `fb=kfrag[0]` 反馈槽；首块不注入、
+  保留 `ks_frag_b`。块间不再可独立解密。
+- **Task 2（MZD 混入 CCPD 密钥流）**：`template.rs` `CCPD_BDEC_LUA` 两处
+  epoch 改为 `(vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456`；`MZD` 为
+  RTFRAG 闭包参数（恒存在、干净环境为 0）。审计锚点
+  `local ck = (bi * pf.cd.ne + edge) * 4 + var` 未动。
+- **Task 3（消除微分派映射线性对称掩码）**：定位到 `vK` 对应层——微载体
+  第二层掩码（载体构建侧 `(_v+({ms}+{mi}*{mt})%256)%256` 与工厂解码侧
+  `(zM+_ip*zS)%256` 的线性对称对，两侧都在产物内）。改为 65521 域非线性
+  折叠：种子 `s=(ms+p*mt+MZD)%65521`、`s=(s+(s%256)*FLOOR(s/256))%65521`、
+  偏移 `(s*257+FLOOR(s/256))%65521%256`，编码侧同式 `_mf`。编码时 shell
+  `MZD` 恒为初值 0（`MZD=(_mc-…)` 在 micro_fill 末才赋值），工厂解码用终值：
+  干净环境同为 0，载体校验和/环境失配则微分派整体漂移 fail-closed。
+  相位 blob 的 `mask+idx*step` 属另一层（每构建混淆常量掩码的字节流、
+  非分派映射），不在本 Task 口径内，未动。
+- **Task 4（CCPD 四副本非等价）**：`ccpd.rs` 新增
+  `variant_bias = derive_mask(mask_seed, ctx(fn, block, lane=5, epoch)) % 65520 + 1`
+  （`1..=65520`），编码时对 LoadK/GetGlobal/SetGlobal/LoadStr 四个白名单
+  Op 的 lane b 加 bias（模 65536；跳转 Op 绝不加），重复 bias 与
+  mask_seed 重播种守卫联动保证四变体两两不同。目录只下发四个函数级
+  wire code（`cd.lk/gg/sg/ls`，与 `clos` 同级），bias 值本身从不下发；
+  `CCPD_BDEC_LUA` 在变体选定后以 `(vd2.ms, proto, bidx, 5, vd2.pe)`
+  同式派生并在 wm 白化前减回。复合缓存键 `(block, edge, variant)` 不变。
+  LoadStr 的 `0x8000/0x4000` policy 位在整 lane 往返中精确还原、减 bias
+  发生在 handler 之前，安全。新增单测
+  `variant_biases_nonzero_distinct_and_context_bound`。
+- **Task 5（M_CANARY/M_NOP 绑定真实数据流）**：`isa.rs` 定版三 delta
+  （NOP=41、CANARY ok=1、fail=997，全域模 65536）。编译端在 `finish`
+  记录流定型后、lane 校验和之前，按 remapped `leaders` 逐块跟踪
+  `expected_ka`，对同块后续 LoadK/GetGlobal 的 b 预加 bias（融合记录
+  LoadK 在 X 槽偏 b、Y 槽偏 d，与 trampoline tail 传参一致）；门控
+  `self.scatter`（生产接线即 `do_v15`，经典 VM 零影响）。
+  `verify_final_records` 前移到 bias 之前（只读检查，前移无副作用）。
+  运行端：两个 `bdec` 入口置 `E.ka=0`（一切块切换必经 bdec、块内 Call
+  不重置，协程/多前驱/回边与编译端口径一致）；`M_NOP` 体尾折入 41；
+  `M_CANARY` 在 `PD()` 前折入 `ok and 1 or 997`；`M_FUSE_LOAD_K` 改
+  `C[(O[2]-E.ka)%65536+1]`；GetGlobal 改用新微指令 `M_READ_CK`
+  （`M_SUPER_BASE` 60→61），SetGlobal/LoadStr 保持 `M_READ_C` 不偏置。
+
+两处测试侧同步（语义不变、锚点更新）：`ccpd_payload_bounds_test.py`
+harness 头部补 `MZD = 0`（bdec 新契约，生产中 MZD 恒为 RTFRAG 参数）；
+`h5_p0_micro_audit.py` 源码形状锚点改为新解码式。
+
+### 24.2 门禁实测（release `f5e3455d…`、audit `a72609d8…`）
+
+`cargo test --release` 173+4 全过；release 与 audit-hooks 构建成功；
+`run_tests.sh` 192/0 ALL GREEN；CCPD 四件套 275/275、13/13、34/34、12/12；
+`guard_matrix` 81/0、`vm_tamper` 60/0、`plaintext_surface` 88/88、
+`defense_audit` 20/0、`multiseed` FAIL=0；`example.txt`
+（130,004 B，SHA-256 `340dc90040227365645372727b6dc70486a6ae122c7de08dd06ae83f205834ad`）
+确定性双构建一致、luau-compile 通过、stock Luau 输出 `777`、
+`v15_fingerprint` 32/32、short-name audit PASS；`h5_p0_micro_audit` PASS。
+
+### 24.3 §4 自我审查实测证据
+
+1. **链式依赖**：产物含多处链片段（如 `do local x=X[3];…u=(u*257+n[102](x,J))%268435456…n[1]=u end;`）；
+   仅把一处片段乘子 257→259（不动任何密文）→ 产物 rc=1 崩坏；翻转块载体
+   一字节 → 同样崩坏；干净产物输出 `777`。
+2. **MZD 绑定**：以 Rust 口径编码真实 payload（含 Task 4 bias）喂生产
+   `CCPD_BDEC_LUA`：MZD=0 精确还原 `700,701,5,702`；MZD=7 全数解错
+   （`49500,49501,60885,51291`）。
+3. **无线性残留**：产物微解码为 `zf` 折叠（`%65521%256` 形态 6 处）；
+   源码旧式 `(_v+({ms}+…)%256)`、`(zM+_ip*zS)` 已清零。
+4. **四副本非等价**：单测断言四 bias 非零两两不同、错 bias 解码 LoadK
+   lane 必异；同口径 Lua 实验（上）复证。
+5. **删 CHECK/NOP 即失效**：产物中唯一 `E.ka`（重映射 `.fbe`）的 NOP
+   更新 `+41` 改 `+0` → 产物 `attempt to call a nil value` rc=1。
+6. **控制流/协程**：`loops/control/stress_control/stress_coroutines`
+   在 run_tests 192/0 内全过，另以 seed 7 直跑四例与 stock Luau 输出
+   哈希逐一一致（ka 块边界归零、无跨迭代漂移）。
+7. **洁净度**：两处审计锚点 grep  intact（`local ck = …`、`E.corg =
+   CCPDCORG`）；未动 `main`、未改 `Cargo.toml`、无第三方依赖、无临时
+   文件入库。
