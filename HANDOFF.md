@@ -1994,3 +1994,12 @@ luau-compile 通过、`v15_fingerprint` 32/32、
 5. **洁净度**：未改 `Cargo.toml`、无第三方依赖；`git diff
    --check` 通过；同 seed 产物逐字节确定（wtf-port
    determinism 与 example 双构建比对背书）。
+
+### 25.6 example 替换（2026-11-30，用户指令）
+
+`example.txt` 已替换为 `local a = 67` 的混淆产物（既定配方：
+`--preset v15 --dialect luau --seed 42 --ccpd`）：121,462 B，
+SHA-256 `8c60d4757f8d2e2118eb7462b8dccfedfdf6f0a6456ebe5f81408bb957a9343a`。
+同 seed 双构建逐字节一致；原文与产物在 stock Luau 下均静默
+rc=0（该程序无可观察输出）；luau-compile 通过；
+`v15_fingerprint` 32/32、`security_fingerprint` 5/5。
