@@ -420,7 +420,8 @@ def main():
               "invalid runtime payload" not in txt_prod
               and "invalid control transfer" not in txt_prod
               and re.search(r"\[16\]\(0,\s*0\)", txt_prod) is not None
-              and "fn=" not in txt_prod and "variant=" not in txt_prod)
+              and re.search(r"[\"']fn=", txt_prod) is None
+              and re.search(r"[\"']variant=", txt_prod) is None)
         check("audit binary without env carries no audit channel", chan not in txt_noenv)
         check("audit binary without env is byte-identical to production",
               ok1 and ok2 and txt_prod == txt_noenv)

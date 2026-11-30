@@ -425,6 +425,34 @@ pub(crate) const KA_DELTA_NOP: u16 = 41;
 pub(crate) const KA_DELTA_CANARY_OK: u16 = 1;
 pub(crate) const KA_DELTA_CANARY_FAIL: u16 = 997;
 
+/// Obfuscator-Hardening Mod 4: per-variant `E.ka` profiles for the four
+/// CCPD block copies. Variant `v` starts each block at
+/// `ka_variant_init(v, block_ordinal)` and folds `KA_NOP_STEPS[v]` per
+/// Nop record instead of the uniform `KA_DELTA_NOP`, so the four copies
+/// of a block run through genuinely different accumulator states (and
+/// the compiler pre-biases each copy's LoadK/GetGlobal lanes with its
+/// own profile in `ccpd.rs`). `block_ordinal` is the 0-based block
+/// position (`bi - 1` in the runtime `bdec`). The non-CCPD path keeps
+/// init 0 / step `KA_DELTA_NOP`; these constants are CCPD-only.
+pub(crate) const KA_NOP_STEPS: [u16; 4] = [41, 73, 109, 151];
+
+pub(crate) fn ka_variant_init(variant: u32, block_ordinal: u32) -> u32 {
+	(variant * 173 + block_ordinal * 37) % 65536
+}
+
+/// Environment-binding expected hash (`Um_expected`): the 28-bit
+/// polynomial hash `h = (h * 31 + byte) % 268435456` of the string
+/// `"[C]"`, which is what `debug.info(loadstring, "s")` reports for the
+/// native loader in every supported runtime (measured under Luau:
+/// 89621). The generator pre-mixes this value wherever a payload is
+/// sealed (micro carriers, the constant-table base, the opcode-remap
+/// pairs, the Layer-1 keystream seed); the runtime mixes the live
+/// probe result instead, so replaying any of those decoders with the
+/// probe skipped or mocked (hash 0 / wrong source) desynchronizes the
+/// decode instead of cancelling out. Pinned by
+/// `um_expected_matches_hash31` below.
+pub const UM_EXPECTED: i64 = 89_621;
+
 pub fn num_to_dyadic(v: f64) -> (bool, u64, i32) {
 	let bits = v.to_bits();
 	let neg = bits >> 63 != 0;
@@ -497,6 +525,17 @@ pub struct Carrier {
 	pub alphabet: [u8; 94],
 	pub reserved: u8,
 	pub tokens: [String; 10],
+	/// Obfuscator-Hardening Mod 5: per-artifact length markers. A token
+	/// is `reserved + lenmarks[payload_len - 1] + payload` with
+	/// `payload_len` in 1..=4 (total token length 3..=6), replacing the
+	/// old fixed 5-byte `reserved + 4 * [A-Za-z0-9]` escape whose
+	/// constant shape was a static fingerprint. The marker byte at
+	/// position 1 fixes the token length before the payload is read,
+	/// so parsing stays deterministic with no prefix ambiguity.
+	/// Markers are drawn from alphabet glyphs outside the payload
+	/// alphabet (`[A-Za-z0-9]`), keeping them visually distinct from
+	/// payload bytes as well.
+	pub lenmarks: [u8; 4],
 }
 
 impl Carrier {
@@ -506,10 +545,20 @@ impl Carrier {
 		let reserved = glyphs[0];
 		// invariant: glyphs is a fixed 95-byte static table, so glyphs[1..] has exactly 94 bytes
 		let alphabet: [u8; 94] = glyphs[1..].try_into().unwrap();
+		// Length markers: alphabet glyphs outside the payload alphabet
+		// (94 - 62 = 32 candidates, always enough for 4 distinct picks).
+		let mut mark_candidates: Vec<u8> = alphabet
+			.iter()
+			.copied()
+			.filter(|b| !b.is_ascii_alphanumeric())
+			.collect();
+		rng.shuffle(&mut mark_candidates);
+		// invariant: 32 non-alphanumeric glyphs exist in the 94-byte alphabet
+		let lenmarks: [u8; 4] = mark_candidates[..4].try_into().unwrap();
 		let mut tokens = dummy_tokens();
 		for i in 0..10 {
 			loop {
-				let t = gen_token(rng, reserved);
+				let t = gen_token(rng, reserved, &lenmarks);
 				if tokens[..i].iter().any(|x| x == &t) {
 					continue;
 				}
@@ -521,6 +570,7 @@ impl Carrier {
 			alphabet,
 			reserved,
 			tokens,
+			lenmarks,
 		}
 	}
 
@@ -558,10 +608,21 @@ impl Carrier {
 		let mut p = 0;
 		while p < enc.len() {
 			if enc[p] == self.reserved {
-				if p + 5 > enc.len() {
+				if p + 1 >= enc.len() {
 					return None;
 				}
-				let tok = &enc[p..p + 5];
+				// The length marker at p + 1 fixes the token length
+				// (3..=6) before the payload is read; unknown markers
+				// or truncated tokens reject the whole decode.
+				let total = self
+					.lenmarks
+					.iter()
+					.position(|&m| m == enc[p + 1])
+					.map(|j| j + 3)?;
+				if p + total > enc.len() {
+					return None;
+				}
+				let tok = &enc[p..p + total];
 				let mut hit = None;
 				for i in 0..10 {
 					if self.tokens[i].as_bytes() == tok {
@@ -570,7 +631,7 @@ impl Carrier {
 					}
 				}
 				s.push(hit?);
-				p += 5;
+				p += total;
 			} else {
 				s.push(enc[p]);
 				p += 1;
@@ -610,11 +671,15 @@ fn dummy_tokens() -> [String; 10] {
 	std::array::from_fn(|i| format!("Tk{i:03}"))
 }
 
-fn gen_token(rng: &mut crate::rng::Rng, reserved: u8) -> String {
+fn gen_token(rng: &mut crate::rng::Rng, reserved: u8, lenmarks: &[u8; 4]) -> String {
 	const C: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-	let mut s = String::with_capacity(5);
+	// Variable total length 3..=6: payload_len 1..=4, announced by the
+	// length marker in position 2 (see Carrier::lenmarks).
+	let payload_len = rng.int(1, 4) as usize;
+	let mut s = String::with_capacity(payload_len + 2);
 	s.push(reserved as char);
-	for _ in 0..4 {
+	s.push(lenmarks[payload_len - 1] as char);
+	for _ in 0..payload_len {
 		s.push(C[rng.int(0, (C.len() - 1) as i64) as usize] as char);
 	}
 	s
@@ -690,6 +755,53 @@ mod tests {
 		let a = c.encode(b"payload-xyz");
 		let b = c2.encode(b"payload-xyz");
 		assert_ne!(a, b);
+	}
+
+	#[test]
+	fn um_expected_matches_hash31() {
+		// The generator-side expectation must stay bit-identical to
+		// the runtime probe `h = (h * 31 + byte) % 268435456` over the
+		// `debug.info(loadstring, "s")` source string "[C]" (measured
+		// under Luau; see UM_EXPECTED).
+		let mut h: i64 = 0;
+		for &b in b"[C]".iter() {
+			h = (h * 31 + b as i64) % 268_435_456;
+		}
+		assert_eq!(h, UM_EXPECTED);
+		assert_eq!(UM_EXPECTED, 89_621);
+	}
+
+	#[test]
+	fn carrier_tokens_variable_length() {
+		// Mod 5: tokens are reserved + lenmark + 1..=4 payload chars
+		// (total 3..=6), the marker fixes the length, and markers are
+		// pairwise distinct non-alphanumeric glyphs.
+		for seed in [1u64, 7, 42, 1234, 999_999] {
+			let mut rng = crate::rng::Rng::new(seed);
+			let c = Carrier::new(&mut rng);
+			let mut marks: Vec<u8> = c.lenmarks.to_vec();
+			marks.sort_unstable();
+			marks.dedup();
+			assert_eq!(marks.len(), 4, "lenmarks distinct (seed {seed})");
+			assert!(
+				c.lenmarks.iter().all(|b| !b.is_ascii_alphanumeric()),
+				"lenmarks outside payload alphabet (seed {seed})"
+			);
+			for t in &c.tokens {
+				let tb = t.as_bytes();
+				assert!((3..=6).contains(&tb.len()), "token len 3..=6: {t:?}");
+				assert_eq!(tb[0], c.reserved, "token starts with reserved");
+				assert_eq!(
+					c.lenmarks[(tb.len() - 3) as usize],
+					tb[1],
+					"marker announces total length"
+				);
+				assert!(
+					tb[2..].iter().all(|b| b.is_ascii_alphanumeric()),
+					"payload stays alphanumeric"
+				);
+			}
+		}
 	}
 
 	#[test]

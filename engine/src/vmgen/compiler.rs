@@ -877,7 +877,12 @@ impl<'a> Ctx<'a> {
 		// merges and loop backedges always start from 0 on both sides.
 		// Fused records: a LoadK in slot X biases lane b, in slot Y
 		// lane d (the trampoline passes them as the tail handler's b).
-		if self.scatter {
+		// Obfuscator-Hardening Mod 4: under CCPD this single canonical
+		// pre-bias is superseded by per-variant profiles baked in
+		// `ccpd::ka_variant_slice` (each copy gets its own init/step),
+		// so the shared pass only runs for the classic block decoder,
+		// whose runtime keeps the init-0 / step-41 profile.
+		if self.scatter && !self.ccpd {
 			let leader_set: std::collections::BTreeSet<u16> =
 				leaders.iter().copied().collect();
 			let loadk_idx = isa::op_index(Op::LoadK) as u8;
@@ -1027,6 +1032,7 @@ impl<'a> Ctx<'a> {
 					fn_index,
 					ccpd_salt,
 					fn_perm_code,
+					&fv_vocab,
 				)
 				.unwrap_or_else(|e| {
 					crate::limits::fatal(&format!("input cannot be CCPD-encoded: {e}"))
@@ -4188,4 +4194,3 @@ print(lf(), a(), obj.f(), obj:m(7)(), r, i, z, acc, e, m, q(), o()()(), s)
 		assert!(parser::parse("while true do local f = function() return 1 end f() break end", true).is_ok());
 	}
 }
-

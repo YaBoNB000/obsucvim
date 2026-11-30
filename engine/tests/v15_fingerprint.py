@@ -342,9 +342,11 @@ def analyze(path):
     F.append(check("F7", "continue 总数 / table 最大单函数(参考)", (len(cont), mx),
                    (104, 104), len(cont) >= 20))
 
-    # ---- F8 大长串 + pC 形转义表（单字符键 → 5 字符值）
+    # ---- F8 大长串 + pC 形转义表（单字符键 → 变长 3..6 字符值；
+    # Obfuscator-Hardening Mod 5 起 token 为 reserved+lenmark+1..4
+    # 载荷的变长形态，旧 5 字符定长指纹已废除）
     maxlong = max((e - s for s, e in longstrs), default=0)
-    pc = len(re.findall(r'\[\s*"(?:\\.|[^"\\])"\s*\]\s*=\s*"(?:\\.|[^"\\]){5}"', code))
+    pc = len(re.findall(r'\[\s*"(?:\\.|[^"\\])"\s*\]\s*=\s*"(?:\\.|[^"\\]){3,6}"', code))
     F.append(check("F8", "最长长串字节 / pC 形条目", (maxlong, pc),
                    (10506, 10), maxlong >= 10000 and pc >= 8))
 

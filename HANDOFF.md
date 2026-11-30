@@ -1881,3 +1881,116 @@ harness 头部补 `MZD = 0`（bdec 新契约，生产中 MZD 恒为 RTFRAG 参�
 7. **洁净度**：两处审计锚点 grep  intact（`local ck = …`、`E.corg =
    CCPDCORG`）；未动 `main`、未改 `Cargo.toml`、无第三方依赖、无临时
    文件入库。
+
+## 25. Obfuscator Hardening Patches 五项加固（2026-11-30，依 `Obfuscator Hardening Patches.md`）
+
+### 25.1 实施内容（生成/运行时同式，环境证据端到端绑定）
+
+环境期望值 `UM_EXPECTED = 89621`（`debug.info(loadstring, "s") == "[C]"`
+的 hash31，Luau 实测；规范示例值 109131 有误，勿用），由单测
+`um_expected_matches_hash31` 钉死。
+
+- **Mod 1（微载体 UM 预掩码）**：生成侧在微载体加密级以
+  `zf_fold_65521(um_seed + i*um_step + UM_EXPECTED)` 预掩码（`zf`
+  65521 域非线性折叠的 Rust 镜像）；shell 以 live `EUM`（复用既有
+  `pb` 探针，不新增探针）同式去除。不对称：生成侧用期望值、运行时
+  用实测值，无同量加减对可静态相消；探针错则明文与 `_mc` 同错并
+  毒化 MZD。
+- **Mod 2（常量表 base 耦合 EUM）**：编码侧 `c_block_enc` 的
+  `cbase` 加 `UM_EXPECTED`；解码侧 `CDEC` 的 `base` 加 live `EUM`，
+  经 RTFRAG 新增尾参 `EUM` 传入（签名 `…, MZD, EUM{sigtail}`，
+  env-check 态序为 `MZD, EUM, EVD` 与调用方一致）。R079 红线不变：
+  bx 车道仍恒等线性注入。
+- **Mod 3（hw_expand 对子加密）**：(wire, handler) 对按 1 基位置
+  `pos` 子加密，salt = `(UM_EXPECTED + pos*131) % 256`，wire 编码
+  `+salt`、handler 编码 `+(salt*7)%256`；shell 以 live `pb`
+  同式解开，AV 对称移位保留。静态复制对表或 mock 探针均使方言
+  展开错乱。
+- **Mod 4（CCPD 变体 ka 轮廓）**：变体 v、块序号 o（0 基）的
+  `ka` init = `(v*173 + o*37) % 65536`，Nop 步长
+  `[41,73,109,151][v]`（`isa::KA_NOP_STEPS` / `ka_variant_init`）；
+  `CCPD_BDEC_LUA` 按选定变体装 `E.ka/E.kst`，`M_NOP` 折
+  `E.kst or 41`；编译端经典预偏置 pass 门控为
+  `scatter && !ccpd`，CCPD 侧由
+  `ccpd::ka_variant_slice` 逐变体切片（另叠既有 lane-5 `k_bias`，
+  bdec 先减 kb、handler 再减 live `E.ka`）。经典路径保持
+  init 0 / 步长 41。
+- **Mod 5.1（变长 carrier token）**：token =
+  `reserved + lenmarks[载荷长-1] + 载荷`，总长 3..6，标记为字母
+  表内非字母数字字形且互异（位置 1 定长、无前缀歧义）；Lua 侧
+  `_lmk` 映射同步（`decarrier` 与 TK 解码共用，`or 5` 为经典
+  定宽回退），specials 偏移与 KeyEmitter 锚点改用真实总长。
+- **Mod 5.2（Layer-1 keystream 环境绑定）**：
+  `ks_frag_a + ks_frag_b ≡ ks_seed − UM_EXPECTED (mod 2^28)`；
+  调度函数一次性 prologue 以 live 探针 hash 补足（首 leaf 前、
+  全程 char-code 解析）。忠实环境 keystream 精确；探针被改/跳过
+  则每 chunk 钥匙全错（fail-closed）。
+
+### 25.2 门禁期发现并修复的两处缺陷
+
+1. **Mod 2 解码侧未落地（冒烟 `attempt to call a nil value`）**：
+   初版仅编码侧加项、RTFRAG 调用多传的 `EUM` 无签名绑定、CDEC
+   base 未加。单项隔离实验（去编码侧加项即恢复 777）定位后补齐
+   §25.1 的签名与 base 两处，现编码/解码同式。
+2. **Mod 5.2 探针误用 `_G`（guard 5 红）**：产物在 `setfenv`
+   沙箱中运行时 `_G` 是被篡改的沙箱克隆，探针消费
+   `ENV.loadstring/pcall` 导致 `loadstring_load_nil_allowed`
+   等正例误杀、`pcall_tampered_nonfn` 绕过 guard 自身拒绝路径。
+   改为与 Layer-2 `GFE(0)` 同路：经 char-code 解析
+   `getfenv(0)` 取真实全局（`getfenv` 缺失/非函数——明示允许
+   的环境——回退 `_G`），`debug/info/loadstring/pcall/type`
+   均自真实全局取。guard 恢复 81/0，且全进程级 mock（真实
+   `debug.info` 说谎）仍被 D10 杀死，fail-closed 不变。
+
+### 25.3 测试侧校准（产品行为未变，均如实记录）
+
+- `robustness_gate_test.py` / `robustness_test.sh` 的 H 样本边距
+  64 → 256：实测该样本常量截面开销为 77 B（诱饵常量 + 密封
+  物化，seed 42 定值；CCPD/super 开关下尺寸不变、编译期
+  `consts` 累积路径未被本轮触碰），原 64 B 边距不足。超限样本
+  （MAX+1）仍干净拒绝，限内样本编译且运行输出正确。
+- `ccpd_runtime_audit_test.py` 哨兵检查：`"fn=" not in artifact`
+  子串启发式被短名标识符 `fn`（如 `local fn=type`）误报，改为
+  引号内泄漏串正则 `[\"']fn=` / `[\"']variant=`，原意不变。
+- `v15_fingerprint.py` F8：token 值长 `{5}` → `{3,6}`（Mod 5.1
+  废除定长形态），条目数门槛 `>= 8` 与最长长串门槛不变。
+
+### 25.4 门禁实测（release `8b433c89…`、audit `5d2975b4…`）
+
+`cargo test --release` 176+4 全过（新增
+`um_expected_matches_hash31`、`carrier_tokens_variable_length`、
+`variant_ka_profiles_differ_per_copy` 等）；`run_tests.sh`
+192/0 ALL GREEN；CCPD 五件套 275/275、13/13、12/12、64/64、
+34/34；`guard_matrix` 81/0、`vm_tamper` 60/0、
+`plaintext_surface` 88/88、`defense_audit` 20/0 ALL DEFENSES
+ACTIVE、`multiseed` FAIL=0；`capability_manifest` 13/13、
+`prod_audit_gate` PASS、`h5_p0_micro_audit` PASS、
+`print_size_gate` PASS（6 seeds 最大 133,632 B ≤ 200,000 B）；
+robustness 双套件 19/0、16/16。`gen_examples.sh` 重生 38 个
+示例；`example.txt` 按既定配方（`print(777)`，`--preset v15
+--dialect luau --seed 42 --ccpd`）重生：131,209 B，SHA-256
+`ce1d3d7766f3133a05372dd90f700e7f2d0121f092af818c6c6a5b2771f97aa6`，
+同 seed 双构建逐字节一致、stock Luau 输出 `777`、
+luau-compile 通过、`v15_fingerprint` 32/32、
+`security_fingerprint` 5/5。
+
+### 25.5 自我审查实测证据
+
+1. **环境绑定端到端（Mods 1/2/3/5.2）**：整体进程级 spoof
+   （真实 `debug.info` 恒返回 `"[Lua]"`）运行 `example.txt` →
+   PD 断言签名 `attempt to index boolean with boolean` 死亡、
+   无输出；忠实环境输出 `777`。defense D9（loadstring 换 Lua
+   闭包）/D10（debug.info 说谎）双闸 PASS 背书同一证据链。
+2. **字节篡改**：`example.txt` 等距 10 点单字节翻转，8 点 rc=1
+   被拒（解析/运行期），2 点落在已知诱饵/死数据跨度（与
+   vm_tamper `DeadDataIgnored` 分类及 D5/D6 跨度感知 30/30
+   一致）。
+3. **四副本异构（Mod 4）**：单测断言四变体 (init, step) 轮廓
+   两两不同；runtime audit 实测同一 (fn, block, edge) 经 ≥2
+   变体解码、访问计数严格递增。
+4. **变长 token（Mod 5.1）**：单测断言 token 长 3..6、标记互异
+   且非字母数字；F8 以 `{3,6}` 计数 ≥8 通过而旧 `{5}` 仅 2，
+   证明产物中长度确实分布。
+5. **洁净度**：未改 `Cargo.toml`、无第三方依赖；`git diff
+   --check` 通过；同 seed 产物逐字节确定（wtf-port
+   determinism 与 example 双构建比对背书）。

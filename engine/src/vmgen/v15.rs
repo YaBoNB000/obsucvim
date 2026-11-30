@@ -706,7 +706,18 @@ let v2h = nm.take();
 		parse_expr(&format!("({}-{})", v + d, d))
 	};
 	let ks_frag_a = rng.int(0, 268_435_455);
-	let ks_frag_b = (ks_seed - ks_frag_a).rem_euclid(268_435_456);
+	// Obfuscator-Hardening Mod 5.2: the two fragments sum to
+	// (ks_seed - UM_EXPECTED), not to ks_seed. The dispatch prologue
+	// (see the loop function below) probes the live environment —
+	// hash31 of `debug.info(loadstring, "s")`, resolved entirely
+	// through char-code names — and adds the result into the ks
+	// state slot before the first chunk key is drawn. A faithful
+	// environment reproduces UM_EXPECTED (89621, hash of "[C]") and
+	// the keystream is exact; skipping or mocking the probe leaves
+	// every chunk key wrong, binding Layer 1 to the same environment
+	// evidence as the Layer-2 `pb`/EUM consumers.
+	let ks_frag_b =
+		(ks_seed - crate::vmgen::isa::UM_EXPECTED - ks_frag_a).rem_euclid(268_435_456);
 	let mut st1: Vec<i64> = (0..48).map(|_| rng.int(1_000_000, 4_294_967_295)).collect();
 	let mut st2: Vec<i64> = (0..48).map(|_| rng.int(1_000_000, 4_294_967_295)).collect();
 	let mut st1_free: Vec<usize> = {
@@ -1443,11 +1454,37 @@ let (st, _ret) = step(&mut state_i);
 		let tree = dispatch_tree(&sv, &wrapped, 0, wrapped.len());
 		// invariant: dispatch_tree always emits at least one leaf
 		let max_leaf = leaves.last().unwrap().0;
+		// Mod 5.2 prologue: runs exactly once, before any leaf (hence
+		// before the first `b[kg](b)` draw). Mirrors the Layer-2
+		// probe semantics: a missing `debug`/`debug.info` falls back
+		// to the "[C]" source (hash 89621); a present-but-wrong
+		// probe leaves the keystream desynchronized (fail-closed).
+		// All names resolve through char codes on the "" anchor; no
+		// readable library/member string enters the artifact.
+		// Resolution anchor is the *real* global environment,
+		// reached through `getfenv(0)` exactly like the Layer-2
+		// shell probe (`GFE(0)`): under a `setfenv` sandbox the
+		// chunk-visible `_G` is the sandbox clone, whose tampered
+		// `loadstring`/`pcall` entries are the guard layer's
+		// business to reject, not this layer's to consume. When
+		// `getfenv` is absent or not a function (an explicitly
+		// allowed environment), the probe falls back to `_G`.
+		let env_probe = format!(
+			"do local _ch=(\"\")[\"char\"] local _t=_G[_ch(116,121,112,101)] local _g0=_G local _gf=_G[_ch(103,101,116,102,101,110,118)] if _t(_gf)==_ch(102,117,110,99,116,105,111,110) then _g0=_gf(0) or _G end local _p=_g0[_ch(112,99,97,108,108)] \
+			 local _dg=_g0[_ch(100,101,98,117,103)] \
+			 local _inf=_t(_dg)==(\"\")[\"char\"](116,97,98,108,101) and _dg[(\"\")[\"char\"](105,110,102,111)] or nil \
+			 if _t(_inf)~=(\"\")[\"char\"](102,117,110,99,116,105,111,110) then _inf=function() return (\"\")[\"char\"](91,67,93) end end \
+			 local _ls=_g0[_ch(108,111,97,100,115,116,114,105,110,103)] local _hh=0 \
+			 local _ok=_p(function() local _sr=_inf(_ls,\"s\") for _k=1,#_sr do _hh=(_hh*31+b[{sb}](_sr,_k))%268435456 end end) \
+			 if _ok then b[{ks}]=(b[{ks}]+_hh)%268435456 end end ",
+			sb = prim_extra.0,
+			ks = ks_slot,
+		);
 		let src = format!(
-			"function(b,C,{lhs6}) while true do if {sv}<={} then {} \
+			"function(b,C,{lhs6}) {probe}while true do if {sv}<={} then {} \
 			 elseif {sv}=={} then local h,E=b:{}(C,{sv}); if h==2 then return 2,E end; {sv}=h \
 			 else local _ivz=false _ivz=_ivz[_ivz] end end end",
-			max_leaf, tree, sdone, ctl, lhs6 = lhs6, sv = sv
+			max_leaf, tree, sdone, ctl, lhs6 = lhs6, sv = sv, probe = env_probe
 		);
 		fields.push(named(loop_name.clone(), parse_expr(&src)));
 	}

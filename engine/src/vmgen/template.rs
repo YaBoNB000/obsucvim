@@ -887,7 +887,10 @@ fn micro_op_body(index: usize, lit: &MicroLits, nop: &str, ccpd: bool) -> String
 			table_ = lit.table_,
 			function = lit.function,
 		),
-		M_NOP => format!("{nop} E.ka=(E.ka+{})%65536", super::isa::KA_DELTA_NOP),
+		// Mod 4: CCPD's bdec installs a per-variant step in `E.kst`;
+		// the classic decoder leaves it nil and keeps the uniform
+		// KA_DELTA_NOP step (mirrors `isa::KA_NOP_STEPS`).
+		M_NOP => format!("{nop} E.ka=(E.ka+(E.kst or {}))%65536", super::isa::KA_DELTA_NOP),
 		M_MKSTR => format!(
 			"local ms=({mk1}*O[1]+{mk2})%65536 local q1=(O[2]-ms)%65536 local q2=(O[3]-ms)%65536 local q3=(O[4]-ms)%65536 local n=FLOOR(q3/256) local q={{q1%256,FLOOR(q1/256),q2%256,FLOOR(q2/256),q3%256}} V[O[1]+1]=(n>0) and CHAR(UNP(q,1,n)) or {empty}",
 			mk1 = lit.mk1, mk2 = lit.mk2, empty = lit.empty,
@@ -1255,6 +1258,17 @@ fn micro_shard_wrapper(
 	)
 }
 
+/// Rust mirror of the runtime `zf` fold (65521-domain, nonlinear):
+/// `s = seed % 65521; s = (s + (s % 256) * floor(s / 256)) % 65521;
+/// return (s * 257 + floor(s / 256)) % 65521 % 256`. Used by the
+/// Mod 1 micro-carrier environment mask; the shell replays the same
+/// three steps in Lua (all intermediates are exact in f64).
+fn zf_fold_65521(seed: u64) -> u8 {
+	let mut s = seed % 65_521;
+	s = (s + (s % 256) * (s / 256)) % 65_521;
+	((s * 257 + s / 256) % 65_521 % 256) as u8
+}
+
 fn encode_micro_program(
 	recipe: &[(usize, u8, u8)],
 	shard: &MicroShard,
@@ -1467,7 +1481,7 @@ const CCPD_HELPERS_LUA: &str = "local function CCPDMUL(s, m) local s1 = s % 1638
 
 /// CCPD block decoder (plan Phase F), textually parallel to the legacy
 /// bdec contract: masked window tables, bp/be/br, cache remask.
-const CCPD_BDEC_LUA: &str = "local function bdec(E, bi) E.ka = 0 local pf = E.bt local fi = ((pf.sx - PM - 1) % 65521) + 1 E.er = E.er + 1 local wm = (E.er * WM + bi * WB + fi) % 65536 local visit = (E.bv[bi] or 0) + 1 E.bv[bi] = visit local edge = E.edge E.cedge = edge E.bid = bi local var = CCPDV(E.fctx, edge, bi - 1, visit, pf.csa) local ck = (bi * pf.cd.ne + edge) * 4 + var local c = E.bch[ck] if c then local om = c[8] for wx = 1, #c[1] do c[1][wx] = (c[1][wx] - om + wm) % 256 c[2][wx] = (c[2][wx] - om + wm) % 65536 c[3][wx] = (c[3][wx] - om + wm) % 65536 c[4][wx] = (c[4][wx] - om + wm) % 65536 c[5][wx] = (c[5][wx] - om + wm) % 65536 end c[8] = wm E.ww, E.w0, E.w1, E.w2, E.w3 = c[1], c[2], c[3], c[4], c[5] E.bp, E.be = c[6], c[7] E.br = wm return end if BC == 0 and E.ww then local old = {E.ww, E.w0, E.w1, E.w2, E.w3} for wl = 1, 5 do local wt = old[wl] if wt then for wx = 1, #wt do wt[wx] = nil end end end E.ww, E.w0, E.w1, E.w2, E.w3 = nil, nil, nil, nil, nil end local blk = pf.cd.blocks[bi] if blk.inc[edge] == nil then E[16](0, 0) end local vd2 = blk.vs[var + 1] local bk = pf.bk local l = blk.ep - blk.sp + 1 local base = vd2.po local limit = base + vd2.pl if limit > #bk then E[16](0, 0) end if vd2.pl < 5 * l then E[16](0, 0) end local pos = base local function rbyte() pos = pos + 1 if pos > limit then E[16](0, 0) end return bk[pos] end local function rvar() local b1 = rbyte() if b1 < 128 then return b1 end local b2 = rbyte() if b2 < 128 then return (b1 - 128) + b2 * 128 end local b3 = rbyte() if b3 < 128 then return (b1 - 128) + (b2 - 128) * 128 + b3 * 16384 end local b4 = rbyte() return (b1 - 128) + (b2 - 128) * 128 + (b3 - 128) * 16384 + b4 * 2097152 end local pm = CCPDPM(vd2.pc) local proto = fi - 1 local bidx = bi - 1 local u0, u1, u2, u3, u4 = {}, {}, {}, {} for i = 1, l do local k = CCPDM(vd2.ms, proto, bidx, 0, (vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456) u0[i] = (rbyte() - k % 256) % 256 end local cols = {} for j = 1, 4 do local col = {} for i = 1, l do local v = rvar() local k = CCPDM(vd2.ms, proto, bidx, j, (vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456) col[i] = (v - k % 65536) % 65536 end cols[j] = col end if pos ~= limit then E[16](0, 0) end local lanes = {u1, u2, u3, u4} for j = 1, 4 do lanes[pm[j] + 1] = cols[j] end u1, u2, u3, u4 = lanes[1], lanes[2], lanes[3], lanes[4] local clos = pf.cd.clos for i = 1, l do if u0[i] == clos then u2[i] = u2[i] + 1 end end local kb = (CCPDM(vd2.ms, proto, bidx, 5, vd2.pe) % 65520) + 1 local lk, gg, sg, ls = pf.cd.lk, pf.cd.gg, pf.cd.sg, pf.cd.ls for i = 1, l do local oi = u0[i] if oi == lk or oi == gg or oi == sg or oi == ls then u2[i] = (u2[i] - kb) % 65536 end end for wx = 1, l do u0[wx] = (u0[wx] + wm) % 256 u1[wx] = (u1[wx] + wm) % 65536 u2[wx] = (u2[wx] + wm) % 65536 u3[wx] = (u3[wx] + wm) % 65536 u4[wx] = (u4[wx] + wm) % 65536 end local nc = {u0, u1, u2, u3, u4, blk.sp, blk.ep, wm} if BC > 0 then E.bch[ck] = nc E.bq[#E.bq + 1] = ck if #E.bq > BC then local oid = E.bq[1] for qx = 1, #E.bq - 1 do E.bq[qx] = E.bq[qx + 1] end E.bq[#E.bq] = nil local oc = E.bch[oid] E.bch[oid] = nil if oc then for wl = 1, 5 do local wt = oc[wl] if wt then for wx = 1, #wt do wt[wx] = nil end oc[wl] = nil end end end end end E.ww, E.w0, E.w1, E.w2, E.w3 = u0, u1, u2, u3, u4 E.bp, E.be = blk.sp, blk.ep E.br = wm end";
+const CCPD_BDEC_LUA: &str = "local function bdec(E, bi) E.ka = 0 local pf = E.bt local fi = ((pf.sx - PM - 1) % 65521) + 1 E.er = E.er + 1 local wm = (E.er * WM + bi * WB + fi) % 65536 local visit = (E.bv[bi] or 0) + 1 E.bv[bi] = visit local edge = E.edge E.cedge = edge E.bid = bi local var = CCPDV(E.fctx, edge, bi - 1, visit, pf.csa) E.ka = (var * 173 + (bi - 1) * 37) % 65536 E.kst = (var == 0 and 41) or (var == 1 and 73) or (var == 2 and 109) or 151 local ck = (bi * pf.cd.ne + edge) * 4 + var local c = E.bch[ck] if c then local om = c[8] for wx = 1, #c[1] do c[1][wx] = (c[1][wx] - om + wm) % 256 c[2][wx] = (c[2][wx] - om + wm) % 65536 c[3][wx] = (c[3][wx] - om + wm) % 65536 c[4][wx] = (c[4][wx] - om + wm) % 65536 c[5][wx] = (c[5][wx] - om + wm) % 65536 end c[8] = wm E.ww, E.w0, E.w1, E.w2, E.w3 = c[1], c[2], c[3], c[4], c[5] E.bp, E.be = c[6], c[7] E.br = wm return end if BC == 0 and E.ww then local old = {E.ww, E.w0, E.w1, E.w2, E.w3} for wl = 1, 5 do local wt = old[wl] if wt then for wx = 1, #wt do wt[wx] = nil end end end E.ww, E.w0, E.w1, E.w2, E.w3 = nil, nil, nil, nil, nil end local blk = pf.cd.blocks[bi] if blk.inc[edge] == nil then E[16](0, 0) end local vd2 = blk.vs[var + 1] local bk = pf.bk local l = blk.ep - blk.sp + 1 local base = vd2.po local limit = base + vd2.pl if limit > #bk then E[16](0, 0) end if vd2.pl < 5 * l then E[16](0, 0) end local pos = base local function rbyte() pos = pos + 1 if pos > limit then E[16](0, 0) end return bk[pos] end local function rvar() local b1 = rbyte() if b1 < 128 then return b1 end local b2 = rbyte() if b2 < 128 then return (b1 - 128) + b2 * 128 end local b3 = rbyte() if b3 < 128 then return (b1 - 128) + (b2 - 128) * 128 + b3 * 16384 end local b4 = rbyte() return (b1 - 128) + (b2 - 128) * 128 + (b3 - 128) * 16384 + b4 * 2097152 end local pm = CCPDPM(vd2.pc) local proto = fi - 1 local bidx = bi - 1 local u0, u1, u2, u3, u4 = {}, {}, {}, {} for i = 1, l do local k = CCPDM(vd2.ms, proto, bidx, 0, (vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456) u0[i] = (rbyte() - k % 256) % 256 end local cols = {} for j = 1, 4 do local col = {} for i = 1, l do local v = rvar() local k = CCPDM(vd2.ms, proto, bidx, j, (vd2.pe + (i - 1) * vd2.mt + MZD) % 268435456) col[i] = (v - k % 65536) % 65536 end cols[j] = col end if pos ~= limit then E[16](0, 0) end local lanes = {u1, u2, u3, u4} for j = 1, 4 do lanes[pm[j] + 1] = cols[j] end u1, u2, u3, u4 = lanes[1], lanes[2], lanes[3], lanes[4] local clos = pf.cd.clos for i = 1, l do if u0[i] == clos then u2[i] = u2[i] + 1 end end local kb = (CCPDM(vd2.ms, proto, bidx, 5, vd2.pe) % 65520) + 1 local lk, gg, sg, ls = pf.cd.lk, pf.cd.gg, pf.cd.sg, pf.cd.ls for i = 1, l do local oi = u0[i] if oi == lk or oi == gg or oi == sg or oi == ls then u2[i] = (u2[i] - kb) % 65536 end end for wx = 1, l do u0[wx] = (u0[wx] + wm) % 256 u1[wx] = (u1[wx] + wm) % 65536 u2[wx] = (u2[wx] + wm) % 65536 u3[wx] = (u3[wx] + wm) % 65536 u4[wx] = (u4[wx] + wm) % 65536 end local nc = {u0, u1, u2, u3, u4, blk.sp, blk.ep, wm} if BC > 0 then E.bch[ck] = nc E.bq[#E.bq + 1] = ck if #E.bq > BC then local oid = E.bq[1] for qx = 1, #E.bq - 1 do E.bq[qx] = E.bq[qx + 1] end E.bq[#E.bq] = nil local oc = E.bch[oid] E.bch[oid] = nil if oc then for wl = 1, 5 do local wt = oc[wl] if wt then for wx = 1, #wt do wt[wx] = nil end oc[wl] = nil end end end end end E.ww, E.w0, E.w1, E.w2, E.w3 = u0, u1, u2, u3, u4 E.bp, E.be = blk.sp, blk.ep E.br = wm end";
 
 pub fn generate(
 	map: &OpMap,
@@ -2141,15 +2155,27 @@ __FVARM__        else
 			b.wrapping_add(fold_key_nl(tkstate)).to_string()
 		})
 		.collect();
-	let tkseed_e = ke.key_expr(tkseed as i64, Some(("#TKD", 60)), rng);
-	let tkm_e = ke.key_expr(tkm as i64, Some(("#TKD", 60)), rng);
-	let tkc_e = ke.key_expr(tkc as i64, Some(("#TKD", 60)), rng);
+	// Mod 5: tokens are variable-length (3..=6), so the sealed blob is
+	// sum(token lens) + 10 specials bytes; the KeyEmitter anchor and
+	// the runtime walk both use the true length. `_lmk` maps each
+	// token's length-marker byte to its total length and is shared
+	// with `decarrier` (same scope, defined before it).
+	let tk_total = tk_bytes.len() as i64;
+	let tk_tok_bytes = tk_bytes.len() - CARRIER_SPECIALS.len();
+	let lm_lit = format!(
+		"{{[{}]=3,[{}]=4,[{}]=5,[{}]=6}}",
+		carrier.lenmarks[0], carrier.lenmarks[1], carrier.lenmarks[2], carrier.lenmarks[3]
+	);
+	let tkseed_e = ke.key_expr(tkseed as i64, Some(("#TKD", tk_total)), rng);
+	let tkm_e = ke.key_expr(tkm as i64, Some(("#TKD", tk_total)), rng);
+	let tkc_e = ke.key_expr(tkc as i64, Some(("#TKD", tk_total)), rng);
 	manifest_key("TK_SEED", tkseed as u64);
 	manifest_key("TK_KM", tkm as u64);
 	manifest_key("TK_KC", tkc as u64);
 	let tk_lines = format!(
-		"local TKD = {{{}}}\n  local TK = {{}}\n  do\n    local tst = {}\n    local tb = {{}}\n    for i = 1, 60 do\n      tst = ({} * tst + {}) % 268435456\n      local _tx = (tst + (tst % 16384) * FLR(tst / 16384)) % 268435456\n      _tx = (_tx * 257 + FLR(_tx / 65536)) % 268435456\n      tb[i] = (TKD[i] - (((_tx % 256) + (FLR(_tx / 256) % 256) + (FLR(_tx / 65536) % 256) + FLR(_tx / 16777216)) % 256)) % 256\n    end\n    for i = 0, 9 do\n      TK[CHAR(tb[i * 5 + 1], tb[i * 5 + 2], tb[i * 5 + 3], tb[i * 5 + 4], tb[i * 5 + 5])] = CHAR(tb[50 + i + 1])\n    end\n  end\n",
-		masked_tk.join(", "), tkseed_e, tkm_e, tkc_e
+		"local TKD = {{{}}}\n  local TK = {{}}\n  local _lmk = {lm}\n  do\n    local tst = {}\n    local tb = {{}}\n    for i = 1, #TKD do\n      tst = ({} * tst + {}) % 268435456\n      local _tx = (tst + (tst % 16384) * FLR(tst / 16384)) % 268435456\n      _tx = (_tx * 257 + FLR(_tx / 65536)) % 268435456\n      tb[i] = (TKD[i] - (((_tx % 256) + (FLR(_tx / 256) % 256) + (FLR(_tx / 65536) % 256) + FLR(_tx / 16777216)) % 256)) % 256\n    end\n    local pos = 1\n    for i = 0, 9 do\n      local L = _lmk[tb[pos + 1]] or 5\n      local tk = \"\"\n      for k = 0, L - 1 do tk = tk .. CHAR(tb[pos + k]) end\n      TK[tk] = CHAR(tb[{sbytes} + i + 1])\n      pos = pos + L\n    end\n  end\n",
+		masked_tk.join(", "), tkseed_e, tkm_e, tkc_e,
+		lm = lm_lit, sbytes = tk_tok_bytes
 	);
 
 	let use_hub = rng.int(0, 1) == 1;
@@ -2350,8 +2376,10 @@ __FVARM__        else
     while i <= n do
       _an = _an + 1
       if BYTE(s, i) == resv then
-        _at[_an] = TK[SUB(s, i, i + 4)] or ""
-        i = i + 5
+        local _mk = BYTE(s, i + 1)
+        local L = (_mk and _lmk[_mk]) or 5
+        _at[_an] = TK[SUB(s, i, i + L - 1)] or ""
+        i = i + L
       else
         _at[_an] = SUB(s, i, i)
         i = i + 1
@@ -2645,8 +2673,29 @@ __FVARM__        else
 			let at_seed = rng.int(1_048_576, 268_435_455) as i64;
 			let sess_coef = rng.int(1, 255) as i64;
 			let sess_step = (rng.int(1, 255) | 1) as i64;
+			// Obfuscator-Hardening Mod 1: pre-mask the carrier plaintext
+			// with the *expected* environment hash (UM_EXPECTED) under
+			// a per-shard zf keystream. The shell removes this layer
+			// with the live probe value (EUM) before the rolling
+			// checksum, so the mask is applied exactly once (here, at
+			// generation) and removed exactly once (at runtime, keyed
+			// by the real environment) — there is no add/subtract pair
+			// of the same quantity left to cancel statically. A wrong
+			// or skipped probe yields wrong plaintext bytes, which
+			// also perturbs `_mc` and therefore poisons MZD for every
+			// downstream consumer. (The zf/ms layer itself cannot be
+			// pre-computed here: `ms` is SALT/CHQ-derived at runtime,
+			// so the UM layer rides the generation-known carrier stage
+			// instead — same one-shot asymmetry.)
+			let um_seed = rng.int(0, 65_520) as u64;
+			let um_step = rng.int(1, 65_520) as u64;
 			let mut state = at_seed as u64;
 			let mut encrypted = micro_carriers[i].clone();
+			for (idx, byte) in encrypted.iter_mut().enumerate() {
+				let s = (um_seed + (idx as u64 + 1) * um_step + super::isa::UM_EXPECTED as u64)
+					% 65_521;
+				*byte = byte.wrapping_add(zf_fold_65521(s));
+			}
 			let mut prev: u64 = 0;
 			for byte in &mut encrypted {
 				state = (at_km as u64 * state + at_kc as u64 + prev) % KEY_MOD as u64;
@@ -2659,6 +2708,8 @@ __FVARM__        else
 			let seed_e = ke.key_expr(at_seed, None, rng);
 			let coef_e = obf_num(sess_coef as u64, rng);
 			let step_e = obf_num(sess_step as u64, rng);
+			let um_seed_e = obf_num(um_seed, rng);
+			let um_step_e = obf_num(um_step, rng);
 			manifest_key(&format!("MICRO_AT_KM_{}", i), at_km as u64);
 			manifest_key(&format!("MICRO_AT_KC_{}", i), at_kc as u64);
 			manifest_key(&format!("MICRO_AT_SEED_{}", i), at_seed as u64);
@@ -2685,7 +2736,7 @@ __FVARM__        else
 			// V19 R5-a（微码载体同改）：非线性折叠 + 明文级联 _pv；
 			// 镜面 = 编译侧 encrypted 循环（同式 fold_key_nl + prev）。
 			micro_fill.push_str(&format!(
-				"do local _src={carrier} local _out=\"\" local _ch=CHAR local _g=({seed}) local _akm=({km}) local _akc=({kc}) local _pv=0 for {mi}=1,#_src do _g=(_akm*_g+_akc+_pv)%268435456 local _x=(_g+(_g%16384)*FLR(_g/16384))%268435456 _x=(_x*257+FLR(_x/65536))%268435456 local _v=(BYTE(_src,{mi})-(((_x%256)+(FLR(_x/256)%256)+(FLR(_x/65536)%256)+FLR(_x/16777216))%256)%256)%256 _mc=(_mc*257+_v)%268435456 _pv=_v local _mf=({ms}+{mi}*{mt}+MZD)%65521 _mf=(_mf+(_mf%256)*FLR(_mf/256))%65521 _mf=(_mf*257+FLR(_mf/256))%65521%256 _out=_out.._ch((_v+_mf)%256) end {mb}=_out _src=nil _out=nil _g=nil _akm=nil _akc=nil _pv=nil end ",
+				"do local _src={carrier} local _out=\"\" local _ch=CHAR local _g=({seed}) local _akm=({km}) local _akc=({kc}) local _pv=0 for {mi}=1,#_src do _g=(_akm*_g+_akc+_pv)%268435456 local _x=(_g+(_g%16384)*FLR(_g/16384))%268435456 _x=(_x*257+FLR(_x/65536))%268435456 local _v=(BYTE(_src,{mi})-(((_x%256)+(FLR(_x/256)%256)+(FLR(_x/65536)%256)+FLR(_x/16777216))%256)%256)%256 _pv=_v local _us=({useed}+{mi}*({ustep})+EUM)%65521 _us=(_us+(_us%256)*FLR(_us/256))%65521 _v=(_v-((_us*257+FLR(_us/256))%65521%256))%256 _mc=(_mc*257+_v)%268435456 local _mf=({ms}+{mi}*{mt}+MZD)%65521 _mf=(_mf+(_mf%256)*FLR(_mf/256))%65521 _mf=(_mf*257+FLR(_mf/256))%65521%256 _out=_out.._ch((_v+_mf)%256) end {mb}=_out _src=nil _out=nil _g=nil _akm=nil _akc=nil _pv=nil end ",
 				mi = mi,
 				carrier = lua_dstr(&encrypted),
 				seed = seed_e,
@@ -2694,6 +2745,8 @@ __FVARM__        else
 				ms = ms,
 				mt = mt,
 				mb = mb,
+				useed = um_seed_e,
+				ustep = um_step_e,
 			));
 		}
 		// R073 工厂化发射 + V19 R6-a 形态多态：共享体随机名 + 尾挂死参抖动
@@ -3033,6 +3086,13 @@ __FVARM__        else
 				"for j = 1, m do co[j] = si local cbase = (PS + i * PT + _svk + qf * CQC + ((bz%65521)*((i*KI+j*NI+qf)%65521))%268435456",
 			);
 			s.push_str(&cenv_off);
+			// Obfuscator-Hardening Mod 2 (encode side): the expected
+			// environment hash is folded into the constant base here,
+			// at generation time; CDEC folds the live probe (`EUM`)
+			// into the same base at decode time. Offline replay of
+			// CDEC with the probe skipped produces wrong tags,
+			// lengths and string bytes instead of the constants.
+			s.push_str(&format!(" + {}", obf_num(super::isa::UM_EXPECTED as u64, rng)));
 			s.push_str(
 				") % 268435456 local v=Ct[j] local tv=TYP(v) local _pv2 = 0 local stj=(cbase+j*CKJ)%268435456 stj=(KM*stj+KC)%268435456 stj=(KM*stj+KC)%268435456 local _sj=(stj+(stj%16384)*((stj-(stj%16384))/16384))%268435456 _sj=(_sj*257+((_sj-(_sj%65536))/65536))%268435456 stj=_sj%65536 local pj=tv==CHAR(115, 116, 114, 105, 110, 103) and CSJ or CNJ local stp=(cbase+j*pj)%268435456 stp=(KM*stp+KC)%268435456 stp=(KM*stp+KC)%268435456 local _sp=(stp+(stp%16384)*((stp-(stp%16384))/16384))%268435456 _sp=(_sp*257+((_sp-(_sp%65536))/65536))%268435456 if tv == CHAR(110, 117, 109, 98, 101, 114) then if v ~= v then ct[j] = (6 + tm[1] + stj) % 65536 elseif v == 1/0 then ct[j] = (6 + tm[2] + stj) % 65536 elseif v == -1/0 then ct[j] = (6 + tm[3] + stj) % 65536 elseif v == 0 and 1 / v < 0 then ct[j] = (6 + tm[4] + stj) % 65536 elseif v % 1 == 0 and v > -1125899906842624 and v < 1125899906842624 then ct[j] = (tm[2] + stj) % 65536 cn[j] = v + _sp % 65536 else local ns = TOSTR(v) ct[j] = (tm[6] + stj) % 65536 csl[j] = #ns for cb = 1, #ns do stp = (KM * stp + KC + _pv2) % 268435456 local _spb=(stp+(stp%16384)*((stp-(stp%16384))/16384))%268435456 _spb=(_spb*257+((_spb-(_spb%65536))/65536))%268435456 csb[si] = (BYTE(ns, cb) + _spb % 256) % 256 _pv2 = BYTE(ns, cb) si = si + 1 end end elseif tv == CHAR(115, 116, 114, 105, 110, 103) then ct[j] = (tm[3] + stj) % 65536 csl[j] = #v for cb = 1, #v do stp = (KM * stp + KC + _pv2) % 268435456 local _spb=(stp+(stp%16384)*((stp-(stp%16384))/16384))%268435456 _spb=(_spb*257+((_spb-(_spb%65536))/65536))%268435456 csb[si] = (BYTE(v, cb) + _spb % 256) % 256 _pv2 = BYTE(v, cb) si = si + 1 end elseif tv == CHAR(98, 111, 111, 108, 101, 97, 110) then if v then ct[j] = (tm[4] + stj) % 65536 else ct[j] = (tm[5] + stj) % 65536 end else ct[j] = (tm[1] + stj) % 65536 end Ct[j] = nil end pf.C = nil pf.nc = nil",
 			);
@@ -3333,7 +3393,7 @@ let chaff_lane = rng.int(1, 4) as usize;
 			s.push_str(probe_call);
 			s.push_str(&sv_ct_rt);
 			s.push_str(&format!(
-				"local pzc=((PZ2%65521)*((fi+KQ)%65521)+(PZ3%65521)*((QF[fi]+KI)%65521)+(PZ4%65521)*((fi+NQ)%65521)+(MZD%65521)*((QF[fi]+NI)%65521))%268435456 local base = (PS + fi * PT + _svk + QF[fi] * CQC + pzc{}) % 268435456 ",
+				"local pzc=((PZ2%65521)*((fi+KQ)%65521)+(PZ3%65521)*((QF[fi]+KI)%65521)+(PZ4%65521)*((fi+NQ)%65521)+(MZD%65521)*((QF[fi]+NI)%65521))%268435456 local base = (PS + fi * PT + _svk + QF[fi] * CQC + pzc{} + EUM) % 268435456 ",
 				base_env_s
 			));
 			s.push_str(
@@ -3567,7 +3627,7 @@ let chaff_lane = rng.int(1, 4) as usize;
 			.collect::<String>()
 			+ "else SLT=(SLT+RTPKX)%268435456 SLTC=(SLTC+RTPKX)%268435456 end";
 		let mut rt_static_src = format!(
-			"function(PS,PT,KM,KC,PB,SLT,P,G,U,FLOOR,MS,AV,HW2,TP,mget,resolve_call,callcap,HAS_LEN_META,XC1,XC2,XC3,XC4,XE1,XE2,XE3,XE4,CLK,H1,H2,CB1,CB2,CBC,CC1,CC2,CCC,CKJ,CENVPROBE,MZD{sigtail}) local SEL=P[{select_slot}] local PZ1=(H1*CB1+H2*CB2+CBC)%268435456 local PZ2=(H1*CC1+H2*CC2+CCC)%268435456 local SLTC=SLT local CQB={cqb} local CQC={cqc} local BC={bc} local WM,WB={wm},{wb} local CS={cs} local CNJ,CSJ={cnj},{csj} local FQ,FI,KQ,KI,BQ,BI,LB,LS,RQ,RI,RS,RP,MQ,MI,MM,MA,NQ,NI,PM={fq},{fi},{kq},{ki},{bq},{bi},{lb},{ls},{rq},{ri},{rs},{rp},{mq},{mi},{mm},{ma},{nq},{ni},{pm} local QF={{{qf}}} local _qk=0 for _qi=1,#QF do _qk=(_qk*257+QF[_qi])%268435456 end {pz3_line} {envmix}local CDEC,bdec,newE,makefn,run local _rp={{{program}}} local _rc=0 _rc=(_rc*257+{mask})%268435456 _rc=(_rc*257+{step})%268435456 for _rj=1,#_rp do _rc=(_rc*257+_rp[_rj])%268435456 end {pz4_line} local _ri=1 while _ri<=#_rp do local _op=(_rp[_ri]-({mask}+_ri*{step})%256)%256 {dispatch} _ri=_ri+1 end _rp=nil return run end",
+			"function(PS,PT,KM,KC,PB,SLT,P,G,U,FLOOR,MS,AV,HW2,TP,mget,resolve_call,callcap,HAS_LEN_META,XC1,XC2,XC3,XC4,XE1,XE2,XE3,XE4,CLK,H1,H2,CB1,CB2,CBC,CC1,CC2,CCC,CKJ,CENVPROBE,MZD,EUM{sigtail}) local SEL=P[{select_slot}] local PZ1=(H1*CB1+H2*CB2+CBC)%268435456 local PZ2=(H1*CC1+H2*CC2+CCC)%268435456 local SLTC=SLT local CQB={cqb} local CQC={cqc} local BC={bc} local WM,WB={wm},{wb} local CS={cs} local CNJ,CSJ={cnj},{csj} local FQ,FI,KQ,KI,BQ,BI,LB,LS,RQ,RI,RS,RP,MQ,MI,MM,MA,NQ,NI,PM={fq},{fi},{kq},{ki},{bq},{bi},{lb},{ls},{rq},{ri},{rs},{rp},{mq},{mi},{mm},{ma},{nq},{ni},{pm} local QF={{{qf}}} local _qk=0 for _qi=1,#QF do _qk=(_qk*257+QF[_qi])%268435456 end {pz3_line} {envmix}local CDEC,bdec,newE,makefn,run local _rp={{{program}}} local _rc=0 _rc=(_rc*257+{mask})%268435456 _rc=(_rc*257+{step})%268435456 for _rj=1,#_rp do _rc=(_rc*257+_rp[_rj])%268435456 end {pz4_line} local _ri=1 while _ri<=#_rp do local _op=(_rp[_ri]-({mask}+_ri*{step})%256)%256 {dispatch} _ri=_ri+1 end _rp=nil return run end",
 			sigtail = sig_tail,
 			pz3_line = "local PZ3=(_qk-RTQCKX)%268435456",
 			pz4_line = "local PZ4=(_rc-RTPCX)%268435456",
@@ -4122,23 +4182,40 @@ let f_ty = fold31("Vector3Vector3");
 		}
         let hw_expand = if v15 {
             // R073 体积 + P2-C：仅对本构建活跃 opcode 展开方言别名拷贝。
+            // Obfuscator-Hardening Mod 3: the (wire, handler) pairs are
+            // no longer plaintext. Pair at 1-based position `pos` is
+            // sealed with salt = (UM_EXPECTED + pos * 131) % 256 (wire
+            // shifted by salt, handler by (salt * 7) % 256); the shell
+            // replays the same derivation with the live probe hash
+            // `pb`, so the opcode->handler map cannot be copied out of
+            // the artifact statically, and mocking the probe scrambles
+            // the dialect expansion. The symmetric +AV shift of the
+            // expanded table is retained (it keys on AV, not on the
+            // pair contents).
             let mut hw_pairs: Vec<String> = Vec::new();
+            let mut push_pair = |hw_pairs: &mut Vec<String>, w: u16, base: u16| {
+                let pos = hw_pairs.len() as i64 + 1;
+                let salt = (super::isa::UM_EXPECTED + pos * 131) % 256;
+                let enc_w = (w as i64 + salt) % 256;
+                let enc_b = (base as i64 + (salt * 7) % 256) % 256;
+                hw_pairs.push(format!("{{{},{}}}", enc_w, enc_b));
+            };
             for i in (0..active_op_count).filter(|&i| caps.active_ops[i]) {
                 let base = map.to_wire[0][i] as u16;
                 for tt in 1..4 {
                     let w = map.to_wire[tt][i] as u16;
-                    hw_pairs.push(format!("{{{},{}}}", w, base));
+                    push_pair(&mut hw_pairs, w, base);
                 }
             }
             for tt in 1..4 {
                 let base = map.nop_alias[0] as u16;
                 let w = map.nop_alias[tt] as u16;
-                hw_pairs.push(format!("{{{},{}}}", w, base));
+                push_pair(&mut hw_pairs, w, base);
             }
             if hw_pairs.is_empty() {
                 String::new()
             } else {
-                format!("do local _av=AV; local _al={{{}}}; for _i=1,#_al do local p=_al[_i]; HW2[(p[1]+_av)%256]=HW2[(p[2]+_av)%256] end end", hw_pairs.join(","))
+                format!("do local _av=AV; local _um=pb; local _al={{{}}}; for _i=1,#_al do local p=_al[_i]; local _s=(_um+_i*131)%256; HW2[((p[1]-_s)%256+_av)%256]=HW2[((p[2]-(_s*7)%256)%256+_av)%256] end end", hw_pairs.join(","))
             }
         } else {
             String::new()
@@ -4164,6 +4241,7 @@ let f_ty = fold31("Vector3Vector3");
   local CHQ
   local SALT
   local MZD = 0
+  local EUM = 0
   local SH1, SH2
   local HPH
   local PD = function() local z0, z1 = 0, 1 while z0 < 65536 do z0 = z0 + 1 z1 = (z1 * 80659 + 95050511 + z0) % 268435456 end local zf = false zf = zf[zf] local zn return zn[z1] end
@@ -4199,6 +4277,7 @@ let f_ty = fold31("Vector3Vector3");
         for i = 1, #sr do pb = (pb * 31 + BYTE(sr, i)) % 268435456 end
       end
       pb = (pb + (ok and 0 or {nlok_delta})) % 268435456
+      EUM = pb
     end
     {env_a}{env_b}{env_c}{env_probe}{ev_bind}do
       {av_fold}
@@ -4372,7 +4451,7 @@ let f_ty = fold31("Vector3Vector3");
 		let _ = (&run_unpack, &run_soa);
 		let call_tail = if env_check { ", EVD" } else { "" };
 		format!(
-			"local RUN = RTFRAG(RPK1, RPK2, RPK3, RPK4, RPK5, SALT, P, G, U, FLOOR, MS, AV, HW2, TP, mget, resolve_call, callcap, HAS_LEN_META, CT1, CT2, CT3, CT4, CX1, CX2, CX3, CX4, CLK, SH1, SH2, RPK6, RPK7, RPK8, RPK9, RPK10, RPK11, CKJ, CENVPROBE, MZD{}) RTFRAG = nil",
+			"local RUN = RTFRAG(RPK1, RPK2, RPK3, RPK4, RPK5, SALT, P, G, U, FLOOR, MS, AV, HW2, TP, mget, resolve_call, callcap, HAS_LEN_META, CT1, CT2, CT3, CT4, CX1, CX2, CX3, CX4, CLK, SH1, SH2, RPK6, RPK7, RPK8, RPK9, RPK10, RPK11, CKJ, CENVPROBE, MZD, EUM{}) RTFRAG = nil",
 			call_tail
 		)
 	} else {

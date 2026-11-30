@@ -167,7 +167,7 @@ CASES = [
     # Structural bound (not bisected): the specimen sizes straddle the limit
     # with a margin because the exact section size also depends on the
     # seed-dependent noise constants (seed is fixed to 42 here).
-    ("H_consts_section_under_limit", consts_section, MAX_CSEC - 64, True),
+    ("H_consts_section_under_limit", consts_section, MAX_CSEC - 256, True),
     ("H_consts_section_over_limit", consts_section, MAX_CSEC + 1, False),
 ]
 

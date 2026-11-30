@@ -295,13 +295,13 @@ printf 'for i=1,2 do if i==2 then break end end\nprint("ok")\n' >"$RB_TMP/g_ok.l
 check_should_succeed "G_control_break_inside_loop" "$RB_TMP/g_ok.lua"
 
 echo "scenario H: P4 audit -- per-function constants section u16 length bound ($MAX_CSEC B, structural)"
-gen_consts_section $((MAX_CSEC - 64)) >"$RB_TMP/h_ok.lua"
+gen_consts_section $((MAX_CSEC - 256)) >"$RB_TMP/h_ok.lua"
 gen_consts_section $((MAX_CSEC + 1)) >"$RB_TMP/h_bad.lua"
 check_should_succeed "H_consts_section_under_limit" "$RB_TMP/h_ok.lua"
 if [[ $RB_FAIL -eq 0 ]]; then
 	h_got="$(timeout 60 "$LUAU" "$RB_TMP/H_consts_section_under_limit_out.lua" 2>&1 | head -1)"
-	if [[ "$h_got" != "$((MAX_CSEC - 64))" ]]; then
-		gf "H_consts_section_under_limit_run" "artifact must print the literal length $((MAX_CSEC - 64)), got: $h_got"
+	if [[ "$h_got" != "$((MAX_CSEC - 256))" ]]; then
+		gf "H_consts_section_under_limit_run" "artifact must print the literal length $((MAX_CSEC - 256)), got: $h_got"
 	else
 		rb_ok
 		echo "  [PASS] H_consts_section_under_limit_run artifact prints $h_got under luau"

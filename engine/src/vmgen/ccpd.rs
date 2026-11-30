@@ -753,6 +753,60 @@ pub fn decode_variant_payload(
 	Ok(out)
 }
 
+/// Obfuscator-Hardening Mod 4: per-variant `E.ka` profile transform.
+/// Mirrors the classic-path pre-bias in `compiler.rs` (same FKind
+/// arms, including fused LoadK in the X/Y slot), but each of the four
+/// copies of a block starts from its own initial accumulator
+/// (`ka_variant_init`) and folds its own Nop step (`KA_NOP_STEPS`), so
+/// the copies disagree on the decoded constant lanes as well as on the
+/// mask stream — decoding copy 1 no longer yields copy 2's stream.
+/// Canary folds keep the global OK delta on every variant (the fail
+/// delta is a runtime-only branch). The runtime `bdec` installs the
+/// matching `(E.ka, E.kst)` pair when it selects the variant, and the
+/// handlers subtract the live accumulator exactly as on the classic
+/// path, so this is a pure encode-side lane transform.
+fn ka_variant_slice(
+	slice: &[FRec],
+	variant: u8,
+	block_ordinal: u32,
+	fv_vocab: &[(u8, u8)],
+) -> Vec<FRec> {
+	let loadk_idx = super::isa::op_index(Op::LoadK) as u8;
+	let mut ka = super::isa::ka_variant_init(variant as u32, block_ordinal);
+	let step = super::isa::KA_NOP_STEPS[variant as usize] as u32;
+	let mut out: Vec<FRec> = slice.to_vec();
+	for r in out.iter_mut() {
+		match r.kind {
+			FKind::Base(Op::Nop) => {
+				ka = (ka + step) % 65536;
+			}
+			FKind::Base(Op::Canary) => {
+				ka = (ka + super::isa::KA_DELTA_CANARY_OK as u32) % 65536;
+			}
+			FKind::Base(Op::LoadK) | FKind::Base(Op::GetGlobal) => {
+				if ka > 0 {
+					r.b = ((r.b as u32 + ka) % 65536) as u16;
+				}
+			}
+			FKind::Fused(k) => {
+				if let Some(&(x, y)) = fv_vocab.get(k as usize) {
+					if x == loadk_idx {
+						if ka > 0 {
+							r.b = ((r.b as u32 + ka) % 65536) as u16;
+						}
+					} else if y == loadk_idx {
+						if ka > 0 {
+							r.d = ((r.d as u32 + ka) % 65536) as u16;
+						}
+					}
+				}
+			}
+			_ => {}
+		}
+	}
+	out
+}
+
 /// Build the complete per-function CCPD payload: CFG, four variants
 /// per block, the bank, and a decode self-check of every variant.
 #[allow(clippy::too_many_arguments)]
@@ -764,6 +818,7 @@ pub fn build_function_ccpd(
 	fn_index: usize,
 	build_salt: u32,
 	fn_perm_code: u8,
+	fv_vocab: &[(u8, u8)],
 ) -> Result<CcpdFunctionData, String> {
 	let cfg = build_cfg(recs, leaders)?;
 	let bias_codes = [
@@ -774,7 +829,7 @@ pub fn build_function_ccpd(
 	];
 	let mut bank: Vec<u8> = Vec::new();
 	let mut blocks = Vec::with_capacity(cfg.blocks.len());
-	for block in &cfg.blocks {
+	for (ordinal, block) in cfg.blocks.iter().enumerate() {
 		let slice = &recs[(block.start_pc - 1) as usize..=(block.end_pc - 1) as usize];
 		let mut variants: Vec<CcpdBlockVariant> = Vec::with_capacity(CCPD_VARIANTS as usize);
 		let mut used_perm_codes: Vec<u8> = Vec::new();
@@ -801,8 +856,14 @@ pub fn build_function_ccpd(
 				variant_word(build_salt, fn_index as u32, block.id as u32, v, 4) | 1;
 			let mut k_bias =
 				variant_bias(mask_seed, fn_index as u32, block.id as u32, epoch);
+			// Mod 4: this variant's own ka profile is baked into the
+			// constant lanes before masking; the runtime installs the
+			// matching (E.ka, E.kst) when it selects the variant.
+			// `ordinal` is the 0-based block position, identical to
+			// the runtime's `bi - 1` (directory order == cfg order).
+			let vslice = ka_variant_slice(slice, v, ordinal as u32, fv_vocab);
 			let mut payload = encode_variant_payload(
-				slice, &perm, mask_seed, epoch, mask_step, map, s_idx, fn_index as u32,
+				&vslice, &perm, mask_seed, epoch, mask_step, map, s_idx, fn_index as u32,
 				block.id as u32, k_bias,
 			);
 			// Degenerate guard (plan 7.6): four identical payloads
@@ -818,7 +879,7 @@ pub fn build_function_ccpd(
 				mask_seed = mask_seed.wrapping_add(0x9e37 + guard);
 				k_bias = variant_bias(mask_seed, fn_index as u32, block.id as u32, epoch);
 				payload = encode_variant_payload(
-					slice, &perm, mask_seed, epoch, mask_step, map, s_idx,
+					&vslice, &perm, mask_seed, epoch, mask_step, map, s_idx,
 					fn_index as u32, block.id as u32, k_bias,
 				);
 			}
@@ -830,7 +891,8 @@ pub fn build_function_ccpd(
 			}
 			used_biases.push(k_bias);
 			// Roundtrip self-check: every variant must decode to the
-			// exact canonical slice (plan 7.6 / 11.2), at build time.
+			// exact variant-transformed slice (plan 7.6 / 11.2, with
+			// the Mod 4 ka profile baked in), at build time.
 			let decoded = decode_variant_payload(
 				&payload,
 				slice.len(),
@@ -843,7 +905,7 @@ pub fn build_function_ccpd(
 				k_bias,
 				&bias_codes,
 			)?;
-			for (i, rec) in slice.iter().enumerate() {
+			for (i, rec) in vslice.iter().enumerate() {
 				let (opb, lanes) = decoded[i];
 				if opb != opcode_byte(rec, map, s_idx)
 					|| lanes != [rec.a, rec.b, rec.c, rec.d]
@@ -1407,14 +1469,10 @@ mod tests {
 		let mut rng = Rng::new(5);
 		let map = OpMap::new(&mut rng);
 		let recs = sample_recs();
-		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7)
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7, &[])
 			.expect("build ccpd data");
-		let expected: Vec<(u8, [u16; 4])> = recs
-			.iter()
-			.map(|r| (opcode_byte(r, &map, 2), [r.a, r.b, r.c, r.d]))
-			.collect();
-		for bv in &data.blocks {
-			let slice = &expected[(bv.start_pc - 1) as usize
+		for (ordinal, bv) in data.blocks.iter().enumerate() {
+			let raw = &recs[(bv.start_pc - 1) as usize
 				..(bv.start_pc - 1) as usize + bv.record_count as usize];
 			let mut payloads = Vec::new();
 			for v in &bv.variants {
@@ -1435,7 +1493,15 @@ mod tests {
 					&data.bias_codes,
 				)
 				.expect("decode variant");
-				assert_eq!(decoded, slice, "variant {} block {} roundtrip", v.variant_id, bv.block_id);
+				// Mod 4: each variant decodes to its own ka-profile
+				// transform of the canonical slice, not to the slice
+				// itself (variant 0 of block 0 is the identity case).
+				let expected: Vec<(u8, [u16; 4])> =
+					ka_variant_slice(raw, v.variant_id, ordinal as u32, &[])
+						.iter()
+						.map(|r| (opcode_byte(r, &map, 2), [r.a, r.b, r.c, r.d]))
+						.collect();
+				assert_eq!(decoded, expected, "variant {} block {} roundtrip", v.variant_id, bv.block_id);
 			}
 			assert!(
 				!(payloads[0] == payloads[1]
@@ -1451,7 +1517,7 @@ mod tests {
 		let mut rng = Rng::new(5);
 		let map = OpMap::new(&mut rng);
 		let recs = sample_recs();
-		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7)
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7, &[])
 			.expect("build ccpd data");
 		let expected: Vec<(u8, [u16; 4])> = recs
 			.iter()
@@ -1495,6 +1561,46 @@ mod tests {
 			if has_loadk {
 				assert_ne!(wrong, slice, "block {} wrong-bias decode must differ", bv.block_id);
 			}
+		}
+	}
+
+	#[test]
+	fn variant_ka_profiles_differ_per_copy() {
+		// Mod 4: [Nop, LoadK, Return] in a single block. Variant v
+		// must bake b = 700 + init(v, block 0) + step(v) into the
+		// LoadK lane: v0 741, v1 946, v2 1155, v3 1370 — four
+		// distinct decoded streams from one canonical block.
+		let mut rng = Rng::new(5);
+		let map = OpMap::new(&mut rng);
+		let recs = vec![
+			rec(Op::Nop, 0, 0, 0, 0),
+			rec(Op::LoadK, 1, 700, 0, 0),
+			rec(Op::Return, 1, 0, 0, 0),
+		];
+		let data = build_function_ccpd(&recs, &[1], &map, 2, 3, 77, 7, &[]).expect("build");
+		let bv = &data.blocks[0];
+		let expected_b = [741u16, 946, 1155, 1370];
+		for v in &bv.variants {
+			let payload = &data.bank
+				[v.payload_offset as usize..(v.payload_offset + v.payload_len) as usize];
+			let decoded = decode_variant_payload(
+				payload,
+				bv.record_count as usize,
+				&v.operand_perm,
+				v.mask_seed,
+				v.page_epoch,
+				v.mask_step,
+				3,
+				bv.block_id as u32,
+				variant_bias(v.mask_seed, 3, bv.block_id as u32, v.page_epoch),
+				&data.bias_codes,
+			)
+			.expect("decode variant");
+			assert_eq!(
+				decoded[1].1[1], expected_b[v.variant_id as usize],
+				"variant {} LoadK lane carries its own ka profile",
+				v.variant_id
+			);
 		}
 	}
 
@@ -1612,7 +1718,7 @@ mod tests {
 			rec(Op::LoadK, 3, 700, 0, 0),
 			rec(Op::Return, 1, 0, 0, 0),
 		];
-		let data = build_function_ccpd(&recs, &[1], &map, 2, 3, 77, 7).expect("build");
+		let data = build_function_ccpd(&recs, &[1], &map, 2, 3, 77, 7, &[]).expect("build");
 		assert_eq!(data.closure_sites, vec![(1, 2)], "site pc + child index from the Closure record");
 		for bv in &data.blocks {
 			let codes: std::collections::HashSet<u8> =
@@ -1629,7 +1735,7 @@ mod tests {
 		let mut rng = Rng::new(5);
 		let map = OpMap::new(&mut rng);
 		let recs = sample_recs();
-		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7)
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 0x00AB_CDEF, 7, &[])
 			.expect("build ccpd data");
 		let bytes = data.encode_section();
 		let decoded = decode_section(&bytes, data.bank.len()).expect("decode section");
@@ -1655,7 +1761,7 @@ mod tests {
 		let mut rng = Rng::new(5);
 		let map = OpMap::new(&mut rng);
 		let recs = sample_recs();
-		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 99, 7).expect("data");
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 99, 7, &[]).expect("data");
 		// Unknown version.
 		let mut bytes = data.encode_section();
 		bytes[0] = 9;
@@ -1683,7 +1789,7 @@ mod tests {
 		let mut rng = Rng::new(5);
 		let map = OpMap::new(&mut rng);
 		let recs = sample_recs();
-		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 7, 7).expect("data");
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 7, 7, &[]).expect("data");
 		let bv = &data.blocks[0];
 		let v = &bv.variants[0];
 		let payload = &data.bank
@@ -1720,7 +1826,7 @@ mod tests {
 		let mut rng = Rng::new(5);
 		let map = OpMap::new(&mut rng);
 		let recs = sample_recs();
-		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 99, 7).expect("data");
+		let data = build_function_ccpd(&recs, &[1, 5, 6], &map, 2, 3, 99, 7, &[]).expect("data");
 		// Exact bank length is accepted.
 		assert!(decode_section(&data.encode_section(), data.bank.len()).is_ok());
 		// Declared bank one byte short or long: spans no longer

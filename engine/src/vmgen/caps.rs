@@ -791,4 +791,3 @@ mod tests {
 		let _ = parser::parse(&t_lua51, false).expect("t_lua51 parses as valid Lua 5.1");
 	}
 }
-
