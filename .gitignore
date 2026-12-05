@@ -1,0 +1,9 @@
+# prebuilt toolchain + interpreter binaries
+# (rebuilt in-repo: see HANDOFF.md §4)
+tools/
+.tools/
+# Rust build tree
+engine/target/
+# ...but keep the luau CLI main sources used by the rebuild
+!engine/tools/
+__pycache__/
