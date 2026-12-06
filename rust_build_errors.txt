@@ -1,0 +1,1014 @@
+   Compiling obsucvim v0.2.0 (/home/user/obsucvim/engine)
+error[E0425]: cannot find value `KEY_MOD` in module `isa`
+    --> src/vmgen/compiler.rs:1109:80
+     |
+1109 |         let bound_ckseed = ((ckseed as u64 + self.program.um_expected as u64) % isa::KEY_MOD as u64) as u32;
+     |                                                                                      ^^^^^^^ not found in `isa`
+     |
+note: constant `crate::vmgen::template::KEY_MOD` exists but is inaccessible
+    --> src/vmgen/template/emit_helpers.rs:39:1
+     |
+39   | pub(super) const KEY_MOD: i64 = 268_435_456;
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not accessible
+
+error[E0425]: cannot find value `KEY_MOD` in module `isa`
+    --> src/vmgen/compiler.rs:1923:58
+     |
+1923 |         um_expected = (um_expected * um_mul + b as i64) % isa::KEY_MOD as i64;
+     |                                                                ^^^^^^^ not found in `isa`
+     |
+note: constant `crate::vmgen::template::KEY_MOD` exists but is inaccessible
+    --> src/vmgen/template/emit_helpers.rs:39:1
+     |
+39   | pub(super) const KEY_MOD: i64 = 268_435_456;
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not accessible
+
+error[E0425]: cannot find value `elsifs` in this scope
+   --> src/vmgen/strseal.rs:221:18
+    |
+221 |             for (c, v) in elsifs {
+    |                           ^^^^^^ help: a local variable with a similar name exists: `elseifs`
+
+error[E0425]: cannot find function `fold_key_nl` in this scope
+   --> src/vmgen/template/emit_helpers.rs:157:11
+    |
+157 |         let f = fold_key_nl(st) as u64;
+    |                 ^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function through its public re-export
+    |
+1   + use crate::vmgen::template::fold_key_nl;
+    |
+
+error[E0425]: cannot find value `bytes` in this scope
+   --> src/vmgen/template/emit_helpers.rs:310:44
+    |
+310 |                 after_dot = c == b':' || (c == b'.' && bytes.get(i + 1) != Some(&b'.') && (i == 0 || bytes[i - 1] != b'.'));
+    |                                                        ^^^^^ not found in this scope
+
+error[E0425]: cannot find value `bytes` in this scope
+   --> src/vmgen/template/emit_helpers.rs:310:90
+    |
+310 |                 after_dot = c == b':' || (c == b'.' && bytes.get(i + 1) != Some(&b'.') && (i == 0 || bytes[i - 1] != b'.'));
+    |                                                                                                      ^^^^^ not found in this scope
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:297:2
+    |
+297 |     manifest_key("CHAFF_CK", qf_checksum as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:298:2
+    |
+298 |     manifest_key("CHAFF_MICRO", chaff_micro as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:483:2
+    |
+483 |     manifest_key("CKM", ck.0 as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:484:2
+    |
+484 |     manifest_key("CKC", ck.1 as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:485:2
+    |
+485 |     manifest_key("BKM", blobk.0 as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:486:2
+    |
+486 |     manifest_key("BKC", blobk.1 as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:487:2
+    |
+487 |     manifest_key("BSEED", blobk.2 as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:488:2
+    |
+488 |     manifest_key("BSTEP", blobk.3 as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:489:2
+    |
+489 |     manifest_key("CKJ", ckj as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:891:2
+    |
+891 |     manifest_key("APH_SEED", aseed as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:892:2
+    |
+892 |     manifest_key("APH_KM", akm as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:893:2
+    |
+893 |     manifest_key("APH_KC", akc as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:929:2
+    |
+929 |     manifest_key("TK_SEED", tkseed as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:930:2
+    |
+930 |     manifest_key("TK_KM", tkm as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+   --> src/vmgen/template/mod.rs:931:2
+    |
+931 |     manifest_key("TK_KC", tkc as u64);
+    |     ^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this function
+    |
+2   + use crate::vmgen::manifest_key;
+    |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1213:3
+     |
+1213 |         manifest_key("MICRO_ROUTE_BASE", micro_route_base as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1214:3
+     |
+1214 |         manifest_key("MICRO_ROUTE_STEP", micro_route_step as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1215:3
+     |
+1215 |         manifest_key("MICRO_ROUTE_N", n_micro_shards as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1418:4
+     |
+1418 |             manifest_key("FUSE_DIALECTS", used_t.len() as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1471:4
+     |
+1471 |             manifest_key(&format!("MICRO_AT_KM_{}", i), at_km as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1472:4
+     |
+1472 |             manifest_key(&format!("MICRO_AT_KC_{}", i), at_kc as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1473:4
+     |
+1473 |             manifest_key(&format!("MICRO_AT_SEED_{}", i), at_seed as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1474:4
+     |
+1474 |             manifest_key(&format!("MICRO_SESSION_COEF_{}", i), sess_coef as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1475:4
+     |
+1475 |             manifest_key(&format!("MICRO_SESSION_STEP_{}", i), sess_step as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1579:3
+     |
+1579 |         manifest_key("MICRO_CK", micro_checksum);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1580:3
+     |
+1580 |         manifest_key("MICRO_CHAFF_CK", micro_chaff_expected as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1596:3
+     |
+1596 |         manifest_key("PF_SEED", pseed as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1597:3
+     |
+1597 |         manifest_key("PF_STEP", pstep as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1598:3
+     |
+1598 |         manifest_key("PF_KM", pkm as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1599:3
+     |
+1599 |         manifest_key("PF_KC", pkc as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1602:3
+     |
+1602 |         manifest_key("PF_BLOCK", pblock as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1624:3
+     |
+1624 |         manifest_key("CHAFF_CONST", chaff_const as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1652:3
+     |
+1652 |         manifest_key("DIALECT_LANE_CK", lane_perm_ck);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1655:3
+     |
+1655 |         manifest_key("DIALECT_LANE_BASE", lane_dialect.0 as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1656:3
+     |
+1656 |         manifest_key("DIALECT_LANE_STEP", lane_dialect.1 as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1661:4
+     |
+1661 |             manifest_key(&format!("DIALECT_{}", name), *value as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1680:3
+     |
+1680 |         manifest_key("DIALECT_TAG_BASE", tag_base as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1681:3
+     |
+1681 |         manifest_key("DIALECT_TAG_STEP", tag_step as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1696:4
+     |
+1696 |             manifest_key(&format!("DIALECT_REKEY_{}", name), *value as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1701:3
+     |
+1701 |         manifest_key("BLOCK_CACHE_CAP", block_cache_cap as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1708:3
+     |
+1708 |         manifest_key("WINDOW_RESEED_M", window_mul as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1709:3
+     |
+1709 |         manifest_key("WINDOW_RESEED_B", window_block as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1717:3
+     |
+1717 |         manifest_key("CALL_SLOT_STEP", call_slot_step as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1741:4
+     |
+1741 |             manifest_key(&format!("METADATA_{}", name), *value as u64);
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1750:3
+     |
+1750 |         manifest_key("CONST_NUM_STEP", const_num_step as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1751:3
+     |
+1751 |         manifest_key("CONST_STR_STEP", const_str_step as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1764:3
+     |
+1764 |         manifest_key("R1LC_BX", r1lc_bx as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1765:3
+     |
+1765 |         manifest_key("R1LC_CT", r1lc_ct as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1766:3
+     |
+1766 |         manifest_key("R1LC_KM", r1lc_km as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1871:3
+     |
+1871 |         manifest_key("CHAFF_LANE", chaff_lane as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1910:3
+     |
+1910 |         manifest_key("CHAFF_BLOCK", chaff_block as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:1923:4
+     |
+1923 |             manifest_key(
+     |             ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2017:3
+     |
+2017 |         manifest_key("BSS_CKPOISON", ck_poison as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2039:3
+     |
+2039 |         manifest_key("BSS_PHASE_CK", phase_checksum as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find value `probe_call` in this scope
+    --> src/vmgen/template/mod.rs:2093:15
+     |
+2093 |             s.push_str(probe_call);
+     |                        ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `base_env_s` in this scope
+    --> src/vmgen/template/mod.rs:2097:5
+     |
+2097 |                 base_env_s
+     |                 ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2300:3
+     |
+2300 |         manifest_key("RT_PHASE_CK", rt_phase_checksum as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2301:3
+     |
+2301 |         manifest_key("RT_PHASE_POISON", rt_phase_poison as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2527:3
+     |
+2527 |         manifest_key("CHAIN_IV1", sh_iv1);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2528:3
+     |
+2528 |         manifest_key("CHAIN_IV2", sh_iv2);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2642:3
+     |
+2642 |         manifest_key("HBOOT_PHASE_CK", hb_phase_checksum as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2643:3
+     |
+2643 |         manifest_key("HBOOT_PHASE_POISON", hb_phase_poison as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2722:3
+     |
+2722 |         manifest_key("SH_CB1", sh_cb1 as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2723:3
+     |
+2723 |         manifest_key("SH_CB2", sh_cb2 as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2724:3
+     |
+2724 |         manifest_key("SH_CBC", sh_cbc as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2725:3
+     |
+2725 |         manifest_key("SH_CC1", sh_cc1 as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2726:3
+     |
+2726 |         manifest_key("SH_CC2", sh_cc2 as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2727:3
+     |
+2727 |         manifest_key("SH_CCC", sh_ccc as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2752:3
+     |
+2752 |         manifest_key("NLOK_DELTA", nlok_delta as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2759:3
+     |
+2759 |         manifest_key("PROBE_MIX_HI", probe_mix_hi as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+error[E0425]: cannot find function `manifest_key` in this scope
+    --> src/vmgen/template/mod.rs:2762:3
+     |
+2762 |         manifest_key("SEED_COMP", comp as u64);
+     |         ^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+2    + use crate::vmgen::manifest_key;
+     |
+
+warning: unused import: `crate::vmgen::manifest_key`
+  --> src/vmgen/template/emit_helpers.rs:37:5
+   |
+37 | use crate::vmgen::manifest_key;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` on by default
+
+error[E0599]: no variant named `UnOp` found for enum `ast::Expr`
+   --> src/junk.rs:156:30
+    |
+156 |             Expr::Paren { e } | Expr::UnOp { e, .. } | Expr::Dot { obj: e, .. } => inject_expr(e, table, rng, n),
+    |                                       ^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `UnOp` not found here
+
+error[E0599]: no variant named `BinOp` found for enum `ast::Expr`
+   --> src/junk.rs:157:37
+    |
+157 |             Expr::Index { obj, idx } | Expr::BinOp { left: obj, right: idx, .. } => {
+    |                                              ^^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `BinOp` not found here
+
+error[E0026]: variant `ast::Expr::IfExpr` does not have fields named `cond`, `then_e`, `elseifs`, `else_e`
+   --> src/junk.rs:180:19
+    |
+180 |             Expr::IfExpr { cond, then_e, elseifs, else_e } => {
+    |                            ^^^^  ^^^^^^  ^^^^^^^  ^^^^^^ variant `ast::Expr::IfExpr` does not have these fields
+
+error[E0027]: pattern does not mention fields `arms`, `elseb`
+   --> src/junk.rs:180:4
+    |
+180 |             Expr::IfExpr { cond, then_e, elseifs, else_e } => {
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing fields `arms`, `elseb`
+    |
+help: include the missing fields in the pattern
+    |
+180 |             Expr::IfExpr { cond, then_e, elseifs, else_e, arms, elseb } => {
+    |                                                         +++++++++++++
+help: if you don't care about these missing fields, you can explicitly ignore them
+    |
+180 |             Expr::IfExpr { cond, then_e, elseifs, else_e, arms: _, elseb: _ } => {
+    |                                                         +++++++++++++++++++
+help: or always ignore missing fields here
+    |
+180 |             Expr::IfExpr { cond, then_e, elseifs, else_e, .. } => {
+    |                                                         ++++
+
+error[E0599]: no method named `contains` found for enum `Option` in the current scope
+    --> src/vmgen/compiler.rs:2177:42
+     |
+2177 |                 let boxed = self.cur_loop_captures().contains(sym);
+     |                                                      ^^^^^^^^ method not found in `Option<&HashSet<u32>>`
+     |
+note: the method `contains` exists on the type `&HashSet<u32>`
+    --> /rustc/6b00bc3880198600130e1cf62b8f8a93494488cc/library/std/src/collections/hash/set.rs:688:5
+help: consider using `Option::expect` to unwrap the `&HashSet<u32>` value, panicking if the value is an `Option::None`
+     |
+2177 |                 let boxed = self.cur_loop_captures().expect("REASON").contains(sym);
+     |                                                     +++++++++++++++++
+
+error[E0599]: no variant named `UnOp` found for enum `ast::Expr`
+   --> src/vmgen/strseal.rs:213:9
+    |
+213 |         Expr::UnOp { e, .. } => collect_nested_expr(e, out),
+    |               ^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `UnOp` not found here
+
+error[E0599]: no variant named `BinOp` found for enum `ast::Expr`
+   --> src/vmgen/strseal.rs:214:9
+    |
+214 |         Expr::BinOp { left, right, .. } => {
+    |               ^^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `BinOp` not found here
+
+error[E0026]: variant `ast::Expr::IfExpr` does not have fields named `cond`, `then_e`, `elseifs`, `else_e`
+   --> src/vmgen/strseal.rs:218:18
+    |
+218 |         Expr::IfExpr { cond, then_e, elseifs, else_e } => {
+    |                        ^^^^  ^^^^^^  ^^^^^^^  ^^^^^^ variant `ast::Expr::IfExpr` does not have these fields
+
+error[E0027]: pattern does not mention fields `arms`, `elseb`
+   --> src/vmgen/strseal.rs:218:3
+    |
+218 |         Expr::IfExpr { cond, then_e, elseifs, else_e } => {
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing fields `arms`, `elseb`
+    |
+help: include the missing fields in the pattern
+    |
+218 |         Expr::IfExpr { cond, then_e, elseifs, else_e, arms, elseb } => {
+    |                                                     +++++++++++++
+help: if you don't care about these missing fields, you can explicitly ignore them
+    |
+218 |         Expr::IfExpr { cond, then_e, elseifs, else_e, arms: _, elseb: _ } => {
+    |                                                     +++++++++++++++++++
+help: or always ignore missing fields here
+    |
+218 |         Expr::IfExpr { cond, then_e, elseifs, else_e, .. } => {
+    |                                                     ++++
+
+error[E0624]: method `dead_zero` is private
+   --> src/vmgen/template/mod.rs:765:17
+    |
+765 |         let df_e = ke.dead_zero(rng);
+    |                       ^^^^^^^^^ private method
+    |
+   ::: src/vmgen/template/emit_helpers.rs:134:2
+    |
+134 |     fn dead_zero(&mut self, rng: &mut Rng) -> String {
+    |     ------------------------------------------------ private method defined here
+
+error[E0599]: no variant named `BinOp` found for enum `ast::Expr`
+   --> src/vmgen/v15.rs:664:10
+    |
+664 |             Expr::BinOp {
+    |                   ^^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `BinOp` not found here
+
+error[E0599]: no variant named `BinOp` found for enum `ast::Expr`
+   --> src/vmgen/v15.rs:673:10
+    |
+673 |             Expr::BinOp {
+    |                   ^^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `BinOp` not found here
+
+error[E0599]: no variant named `BinOp` found for enum `ast::Expr`
+   --> src/vmgen/v15.rs:675:26
+    |
+675 |                 left: Box::new(Expr::BinOp {
+    |                                      ^^^^^ variant not found in `ast::Expr`
+    |
+   ::: src/ast.rs:101:1
+    |
+101 | pub enum Expr {
+    | ------------- variant `BinOp` not found here
+
+warning: unused variable: `var`
+   --> src/printer.rs:201:19
+    |
+201 |             Stmt::ForNum { var, var_sym, start, limit, step, body } => {
+    |                            ^^^ help: try ignoring the field: `var: _`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: variable does not need to be mutable
+   --> src/vmgen/ccpd.rs:200:6
+    |
+200 |     let mut push_edge = |edges: &mut Vec<CcpdEdge>,
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` on by default
+
+warning: variable does not need to be mutable
+    --> src/vmgen/ccpd.rs:1262:7
+     |
+1262 |         let mut one = |r: &mut Reader<'_>| -> Result<Option<u32>, String> {
+     |             ----^^^
+     |             |
+     |             help: remove this `mut`
+
+Some errors have detailed explanations: E0026, E0027, E0425, E0599, E0624.
+For more information about an error, try `rustc --explain E0026`.
+warning: `obsucvim` (bin "obsucvim") generated 4 warnings
+error: could not compile `obsucvim` (bin "obsucvim") due to 90 previous errors; 4 warnings emitted
