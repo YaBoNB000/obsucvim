@@ -197,7 +197,7 @@ pub fn build_cfg(recs: &[FRec], leaders: &[u16]) -> Result<CcpdFunctionCfg, Stri
 	let is_leader = |pc: u16| starts.binary_search(&pc).is_ok();
 
 	let mut edges: Vec<CcpdEdge> = Vec::new();
-	let mut push_edge = |edges: &mut Vec<CcpdEdge>,
+	let push_edge = |edges: &mut Vec<CcpdEdge>,
 	                     source_block: Option<u16>,
 	                     target_block: u16,
 	                     source_pc: Option<u16>,
@@ -1259,7 +1259,7 @@ pub fn decode_section(bytes: &[u8], bank_len: usize) -> Result<CcpdSection, Stri
 	let mut bfall = Vec::with_capacity(map_count as usize);
 	let mut fall = Vec::with_capacity(map_count as usize);
 	for _ in 0..map_count {
-		let mut one = |r: &mut Reader<'_>| -> Result<Option<u32>, String> {
+		let one = |r: &mut Reader<'_>| -> Result<Option<u32>, String> {
 			let v = r.var()?;
 			if v == 0 {
 				Ok(None)

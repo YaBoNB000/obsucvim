@@ -210,19 +210,17 @@ fn collect_nested_expr<'a>(expr: &'a Expr, out: &mut Vec<&'a Block>) {
 				collect_nested_expr(a, out);
 			}
 		}
-		Expr::UnOp { e, .. } => collect_nested_expr(e, out),
-		Expr::BinOp { left, right, .. } => {
-			collect_nested_expr(left, out);
-			collect_nested_expr(right, out);
+		Expr::Un { e, .. } => collect_nested_expr(e, out),
+		Expr::Bin { l, r, .. } => {
+			collect_nested_expr(l, out);
+			collect_nested_expr(r, out);
 		}
-		Expr::IfExpr { cond, then_e, elseifs, else_e } => {
-			collect_nested_expr(cond, out);
-			collect_nested_expr(then_e, out);
-			for (c, v) in elsifs {
+		Expr::IfExpr { arms, elseb } => {
+			for (c, v) in arms {
 				collect_nested_expr(c, out);
 				collect_nested_expr(v, out);
 			}
-			collect_nested_expr(else_e, out);
+			collect_nested_expr(elseb, out);
 		}
 		Expr::Table { fields } => {
 			for f in fields {

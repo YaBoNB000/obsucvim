@@ -1,4 +1,5 @@
 use crate::rng::Rng;
+use crate::vmgen::isa::fold_key_nl;
 
 pub(super) fn lua_dstr(bytes: &[u8]) -> String {
 	let mut s = String::from("\"");
@@ -34,7 +35,6 @@ pub(super) fn obf_num(n: u64, rng: &mut Rng) -> String {
 	}
 }
 
-use crate::vmgen::manifest_key;
 
 pub(super) const KEY_MOD: i64 = 268_435_456;
 
@@ -131,7 +131,7 @@ impl<'a> KeyEmitter<'a> {
 		}
 	}
 
-	fn dead_zero(&mut self, rng: &mut Rng) -> String {
+	pub(super) fn dead_zero(&mut self, rng: &mut Rng) -> String {
 		self.key_expr(0, None, rng)
 	}
 }
@@ -307,7 +307,7 @@ let mut after_dot = false;
 					pending_space = false;
 				}
 				out.push(c as char);
-				after_dot = c == b':' || (c == b'.' && bytes.get(i + 1) != Some(&b'.') && (i == 0 || bytes[i - 1] != b'.'));
+				after_dot = c == b':' || (c == b'.' && b.get(i + 1) != Some(&b'.') && (i == 0 || b[i - 1] != b'.'));
 				if !after_dot {
 					prev_word = None;
 				}

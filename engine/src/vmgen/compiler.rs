@@ -2174,7 +2174,7 @@ impl<'a> Ctx<'a> {
 			Stmt::LocalFunc { name, sym, func } => {
 				let _ = name;
 				let r = self.tmp();
-				let boxed = self.cur_loop_captures().contains(sym);
+				let boxed = self.cur_loop_captures().is_some_and(|s| s.contains(sym));
 				let cell = if boxed {
 					let sr = self.tmp();
 					self.emit(Instr::ab(Op::NewTab, sr, 0));

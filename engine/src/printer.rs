@@ -198,7 +198,7 @@ impl<'a> Printer<'a> {
 				self.out.push_str("until ");
 				self.print_expr(cond, Ctx::Top);
 			}
-			Stmt::ForNum { var, var_sym, start, limit, step, body } => {
+			Stmt::ForNum { var: _, var_sym, start, limit, step, body } => {
 				self.out.push_str(&self.ind());
 				self.out.push_str("for ");
 				self.out.push_str(self.table.name_of(*var_sym));

@@ -661,23 +661,23 @@ let v2h = nm.take();
 		let num = |n: i64| Expr::Num { value: n as f64, isfloat: false };
 		if rng.int(0, 1) == 0 {
 			let d = rng.int(10_000_000, 99_999_999);
-			Expr::BinOp {
+			Expr::Bin {
 				op: ast::BinOp::Sub,
-				left: Box::new(num(v + d)),
-				right: Box::new(num(d)),
+				l: Box::new(num(v + d)),
+				r: Box::new(num(d)),
 			}
 		} else {
 			let a = rng.int(100, 9_999);
 			let m = rng.int(17, 999);
 			let c = a * m - v;
-			Expr::BinOp {
+			Expr::Bin {
 				op: ast::BinOp::Sub,
-				left: Box::new(Expr::BinOp {
+				l: Box::new(Expr::Bin {
 					op: ast::BinOp::Mul,
-					left: Box::new(num(a)),
-					right: Box::new(num(m)),
+					l: Box::new(num(a)),
+					r: Box::new(num(m)),
 				}),
-				right: Box::new(num(c)),
+				r: Box::new(num(c)),
 			}
 		}
 	};

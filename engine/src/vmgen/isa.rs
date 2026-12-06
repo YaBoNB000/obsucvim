@@ -462,6 +462,7 @@ pub(crate) fn ka_variant_init(variant: u32, block_ordinal: u32) -> u32 {
 /// probe skipped or mocked (hash 0 / wrong source) desynchronizes the
 /// decode instead of cancelling out. Pinned by
 /// `um_expected_matches_hash31` below.
+pub const KEY_MOD: i64 = 268_435_456;
 pub const UM_EXPECTED: i64 = 89_621;
 
 pub fn num_to_dyadic(v: f64) -> (bool, u64, i32) {

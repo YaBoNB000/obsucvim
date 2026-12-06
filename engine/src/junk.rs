@@ -153,8 +153,8 @@ pub fn inject(block: &mut Block, table: &mut SymTable, rng: &mut Rng, n: usize) 
 	fn inject_expr(e: &mut Expr, table: &mut SymTable, rng: &mut Rng, n: usize) {
 		match e {
 			Expr::Function { body, .. } => inject(body, table, rng, n),
-			Expr::Paren { e } | Expr::UnOp { e, .. } | Expr::Dot { obj: e, .. } => inject_expr(e, table, rng, n),
-			Expr::Index { obj, idx } | Expr::BinOp { left: obj, right: idx, .. } => {
+			Expr::Paren { e } | Expr::Un { e, .. } | Expr::Dot { obj: e, .. } => inject_expr(e, table, rng, n),
+			Expr::Index { obj, idx } | Expr::Bin { l: obj, r: idx, .. } => {
 				inject_expr(obj, table, rng, n);
 				inject_expr(idx, table, rng, n);
 			}
@@ -177,11 +177,9 @@ pub fn inject(block: &mut Block, table: &mut SymTable, rng: &mut Rng, n: usize) 
 					}
 				}
 			}
-			Expr::IfExpr { cond, then_e, elseifs, else_e } => {
-				inject_expr(cond, table, rng, n);
-				inject_expr(then_e, table, rng, n);
-				for (c, v) in elseifs { inject_expr(c, table, rng, n); inject_expr(v, table, rng, n); }
-				inject_expr(else_e, table, rng, n);
+			Expr::IfExpr { arms, elseb } => {
+				for (c, v) in arms { inject_expr(c, table, rng, n); inject_expr(v, table, rng, n); }
+				inject_expr(elseb, table, rng, n);
 			}
 			_ => {}
 		}

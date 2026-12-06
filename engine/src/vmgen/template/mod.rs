@@ -2,6 +2,7 @@ mod ccpd_lua;
 use ccpd_lua::{CCPD_BDEC_LUA, CCPD_HELPERS_LUA};
 
 use crate::rng::Rng;
+use crate::vmgen::manifest_key;
 use crate::vmgen::caps::VmPrim;
 use crate::vmgen::handlers;
 use crate::vmgen::isa::{fold_key_nl, Carrier, OpMap, CARRIER_SPECIALS, N_OPS};
@@ -2090,12 +2091,10 @@ let chaff_lane = rng.int(1, 4) as usize;
 				"function(q, CHAR, UNP, TONUM, TCAT, SMT) local fi=((q.sx-PM-1)%65521)+1 local ct, cn, csb, csl, co = q.ct, q.cn, q.csb, q.csl, q.co ",
 			);
 			s.push_str(&tag_decode_rt);
-			s.push_str(probe_call);
 			s.push_str(&sv_ct_rt);
-			s.push_str(&format!(
-				"local pzc=((PZ2%65521)*((fi+KQ)%65521)+(PZ3%65521)*((QF[fi]+KI)%65521)+(PZ4%65521)*((fi+NQ)%65521)+(MZD%65521)*((QF[fi]+NI)%65521))%268435456 local base = (PS + fi * PT + _svk + QF[fi] * CQC + pzc{} + EUM) % 268435456 ",
-				base_env_s
-			));
+			s.push_str(
+				"local pzc=((PZ2%65521)*((fi+KQ)%65521)+(PZ3%65521)*((QF[fi]+KI)%65521)+(PZ4%65521)*((fi+NQ)%65521)+(MZD%65521)*((QF[fi]+NI)%65521))%268435456 local base = (PS + fi * PT + _svk + QF[fi] * CQC + pzc + EUM) % 268435456 ",
+			);
 			s.push_str(
 				"local C = {} local done = {} local MT = {} MT[CHAR(95, 95, 105, 110, 100, 101, 120)] = function(t, j) if done[j] then return nil end if ct[j] == nil then done[j] = true return nil end local stj = (base + j * CKJ) % 268435456 stj = (KM * stj + KC) % 268435456 stj = (KM * stj + KC) % 268435456 local _sj=(stj+(stj%16384)*((stj-(stj%16384))/16384))%268435456 _sj=(_sj*257+((_sj-(_sj%65536))/65536))%268435456 stj=_sj%65536 local ty = (ct[j] - stj) % 65536 local pj=ty==tm[3] and CSJ or CNJ local stp=(base+j*pj)%268435456 stp=(KM*stp+KC)%268435456 stp=(KM*stp+KC)%268435456 local _sp=(stp+(stp%16384)*((stp-(stp%16384))/16384))%268435456 _sp=(_sp*257+((_sp-(_sp%65536))/65536))%268435456 local _pv2 = 0 local v if ty == tm[2] then v = cn[j] - _sp % 65536 elseif ty == 6 + tm[1] then v = 0/0 elseif ty == 6 + tm[2] then v = 1/0 elseif ty == 6 + tm[3] then v = -1/0 elseif ty == 6 + tm[4] then v = -1/(1/0) elseif ty == tm[3] or ty == tm[6] then local l = csl[j] local si = co[j] local s = \"\" if l > 0 then if l <= 64 then local _sb = {} for x = 1, l do stp = (KM * stp + KC + _pv2) % 268435456 local _spb=(stp+(stp%16384)*((stp-(stp%16384))/16384))%268435456 _spb=(_spb*257+((_spb-(_spb%65536))/65536))%268435456 local _b=(csb[si] - _spb % 256) % 256 _sb[x] = _b _pv2 = _b si = si + 1 end s = CHAR(UNP(_sb, 1, l)) else local _st, _sn, _sb, _sk = {}, 0, {}, 0 for x = 1, l do stp = (KM * stp + KC + _pv2) % 268435456 local _spb=(stp+(stp%16384)*((stp-(stp%16384))/16384))%268435456 _spb=(_spb*257+((_spb-(_spb%65536))/65536))%268435456 local _b=(csb[si] - _spb % 256) % 256 _sk = _sk + 1 _sb[_sk] = _b _pv2 = _b si = si + 1 if _sk == 64 then _sn = _sn + 1 _st[_sn] = CHAR(UNP(_sb, 1, 64)) _sk = 0 end end if _sk > 0 then _sn = _sn + 1 _st[_sn] = CHAR(UNP(_sb, 1, _sk)) end s = TCAT(_st) end end if ty == tm[3] then return s else v = TONUM(s) end elseif ty == tm[4] then v = true elseif ty == tm[5] then v = false end done[j] = true if v ~= nil then t[j] = v end return v end return SMT(C, MT) end",
 			);
